@@ -13,6 +13,9 @@ hilt = "2.60.1"
 # SDK levels. minSdk 26 gives native java.time and mandatory notification
 # channels (no legacy branch), and still covers ~97% of active devices.
 compileSdk = "37"
+# Minor SDK release on top of compileSdk (37.1). Compose 1.13 (BOM 2026.11.x)
+# AARs refuse to build against anything older. compileSdk only; targetSdk stays 37.
+compileSdkMinor = "1"
 minSdk = "26"
 targetSdk = "37"
 
