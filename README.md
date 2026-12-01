@@ -63,6 +63,21 @@ emulator:
 See [CLAUDE.md](CLAUDE.md) for the toolchain constraints (AGP 9 + built-in
 Kotlin, KSP, Robolectric) — several of them are non-obvious.
 
+## CI
+
+Three GitHub Actions workflows in [`.github/workflows`](.github/workflows):
+
+- **CI** (`ci.yml`), on every push to `main` and every pull request: sets up JDK 21,
+  the Android SDK and Gradle caching, then builds the debug APK, runs the unit tests
+  and runs Android lint. Test and lint reports are uploaded as artifacts on every run.
+- **Release build** (`release.yml`), on a `v*` tag or on demand: decodes the signing
+  keystore from repository secrets (failing fast if it's missing), builds a signed
+  release APK and App Bundle, verifies both signatures with `apksigner` and
+  `jarsigner`, attaches the versioned files to a GitHub Release, and deletes the
+  keystore from the runner at the end.
+- **Dependency graph** (`dependency-graph.yml`), on every push to `main`: submits the
+  Gradle dependency graph to GitHub so Dependabot can raise security alerts.
+
 ## Status
 
 Both the app and the backend are implemented. The app builds and its unit tests
