@@ -2,6 +2,10 @@ package org.veraproject.veravideo.data
 
 import android.database.sqlite.SQLiteException
 import android.util.Log
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingData
+import androidx.paging.map
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -19,6 +23,14 @@ import java.time.Duration
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * Paging for the Browse list. Only pages near what is on screen are held: 40
+ * rows per load, and at most 200 in memory, with pages far from the scroll
+ * position dropped and reloaded on return. maxSize must be at least
+ * pageSize + 2 × prefetchDistance (which defaults to pageSize).
+ */
+internal val CATALOG_PAGING_CONFIG = PagingConfig(pageSize = 40, enablePlaceholders = false, maxSize = 200)
 
 sealed interface SyncResult {
     data class Updated(val upserted: Int, val removed: Int) : SyncResult
@@ -49,10 +61,12 @@ class CatalogRepository @Inject constructor(
      */
     private val syncMutex = Mutex()
 
-    fun observeVideos(query: SearchQuery): Flow<List<Video>> =
-        videoDao.search(query)
-            .distinctUntilChanged()
-            .map { items -> items.map { it.toDomain() } }
+    /** Search results a page at a time; see [CATALOG_PAGING_CONFIG]. */
+    fun pagedVideos(query: SearchQuery): Flow<PagingData<Video>> =
+        Pager(
+            config = CATALOG_PAGING_CONFIG,
+            pagingSourceFactory = { videoDao.searchPaged(query) },
+        ).flow.map { page -> page.map { it.toDomain() } }
 
     /** How many videos [query] matches, counted in SQL. */
     fun observeMatchCount(query: SearchQuery): Flow<Int> =

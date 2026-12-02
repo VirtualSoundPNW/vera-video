@@ -3,8 +3,11 @@ package org.veraproject.veravideo.ui.browse
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -12,7 +15,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -33,13 +37,10 @@ import javax.inject.Inject
 
 data class BrowseUiState(
     val query: SearchQuery = SearchQuery(),
-    val videos: List<Video> = emptyList(),
     val channels: List<ChannelSummary> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val isSyncing: Boolean = false,
     val syncFailed: Boolean = false,
-    /** True until the first query result arrives, to avoid flashing "no matches". */
-    val isLoading: Boolean = true,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -88,27 +89,31 @@ class BrowseViewModel @Inject constructor(
 
     private val effectiveQuery = combine(debouncedText, filters) { text, filters -> filters.copy(text = text) }
 
-    private val videos: StateFlow<List<Video>?> = queryReady
-        .flatMapLatest { ready ->
-            if (ready) effectiveQuery.flatMapLatest { catalogRepository.observeVideos(it) } else flowOf(null)
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+    /**
+     * Results, a page at a time. Nothing is emitted until the opening query is
+     * known (see [queryReady]); until then the list reports itself as loading
+     * rather than empty. [cachedIn] keeps the loaded pages across
+     * configuration changes instead of re-querying from the top.
+     */
+    val videos: Flow<PagingData<Video>> = queryReady
+        .filter { it }
+        .take(1)
+        .flatMapLatest { effectiveQuery }
+        .flatMapLatest { catalogRepository.pagedVideos(it) }
+        .cachedIn(viewModelScope)
 
     val uiState: StateFlow<BrowseUiState> = combine(
         query,
-        videos,
         catalogRepository.observeChannels(),
         playlistRepository.observePlaylists(),
         combine(isSyncing, syncFailed) { syncing, failed -> syncing to failed },
-    ) { query, videos, channels, playlists, (syncing, failed) ->
+    ) { query, channels, playlists, (syncing, failed) ->
         BrowseUiState(
             query = query,
-            videos = videos.orEmpty(),
             channels = channels,
             playlists = playlists,
             isSyncing = syncing,
             syncFailed = failed,
-            isLoading = videos == null,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), BrowseUiState())
 
