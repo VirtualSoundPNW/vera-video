@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -59,6 +58,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.LoadState
+import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemKey
 import kotlinx.coroutines.launch
 import org.veraproject.veravideo.R
 import org.veraproject.veravideo.domain.Video
@@ -105,6 +108,12 @@ fun BrowseScreen(
     viewModel: BrowseViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val videos = viewModel.videos.collectAsLazyPagingItems()
+
+    // While a new query loads, the previous results stay on screen, so the
+    // spinner only shows when there is nothing to show yet.
+    val noResults = videos.itemCount == 0
+    val firstLoad = noResults && videos.loadState.refresh is LoadState.Loading
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -176,22 +185,22 @@ fun BrowseScreen(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 when {
-                    state.isLoading -> LoadingIndicator()
+                    firstLoad -> LoadingIndicator()
 
-                    state.videos.isEmpty() && state.query.isEmpty -> EmptyState(
+                    noResults && state.query.isEmpty -> EmptyState(
                         title = stringResource(R.string.empty_catalog_title),
                         body = stringResource(R.string.empty_catalog_body),
                         actionLabel = stringResource(R.string.refresh),
                         onAction = viewModel::refresh,
                     )
 
-                    state.videos.isEmpty() -> EmptyState(
+                    noResults -> EmptyState(
                         title = stringResource(R.string.empty_results_title),
                         body = stringResource(R.string.empty_results_body),
                     )
 
                     else -> VideoList(
-                        videos = state.videos,
+                        videos = videos,
                         onVideoClick = onVideoClick,
                         onAddToPlaylist = { addToPlaylistVideoId = it },
                     )
@@ -328,12 +337,15 @@ private fun SearchBar(
 
 @Composable
 private fun VideoList(
-    videos: List<Video>,
+    videos: LazyPagingItems<Video>,
     onVideoClick: (String) -> Unit,
     onAddToPlaylist: (String) -> Unit,
 ) {
     LazyColumn(modifier = Modifier.fillMaxSize()) {
-        items(videos, key = { it.videoId }) { video ->
+        items(count = videos.itemCount, key = videos.itemKey { it.videoId }) { index ->
+            // Placeholders are disabled, so a loaded index always has an item;
+            // the null check only satisfies the paging API.
+            val video = videos[index] ?: return@items
             VideoRow(
                 video = video,
                 onClick = { onVideoClick(video.videoId) },

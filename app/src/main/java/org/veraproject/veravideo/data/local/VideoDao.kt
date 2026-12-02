@@ -1,5 +1,6 @@
 package org.veraproject.veravideo.data.local
 
+import androidx.paging.PagingSource
 import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.RawQuery
@@ -55,9 +56,23 @@ interface VideoDao {
     fun searchRaw(query: SupportSQLiteQuery): Flow<List<VideoListItem>>
 
     @RawQuery(observedEntities = [VideoEntity::class, VideoFtsEntity::class])
+    fun searchPagedRaw(query: SupportSQLiteQuery): PagingSource<Int, VideoListItem>
+
+    @RawQuery(observedEntities = [VideoEntity::class, VideoFtsEntity::class])
     fun countRaw(query: SupportSQLiteQuery): Flow<Int>
 
+    /**
+     * Every match at once. For small result sets and tests; it runs exactly
+     * the SQL [searchPaged] pages through, so tests of one cover the other.
+     */
     fun search(query: SearchQuery): Flow<List<VideoListItem>> = searchRaw(buildSearchQuery(query))
+
+    /**
+     * Matches a page at a time, for the Browse list: memory stays bounded by
+     * the pages near the scroll position however large the catalog grows.
+     * The source invalidates itself when either table changes.
+     */
+    fun searchPaged(query: SearchQuery): PagingSource<Int, VideoListItem> = searchPagedRaw(buildSearchQuery(query))
 
     /** How many videos [query] matches, without loading them. */
     fun count(query: SearchQuery): Flow<Int> = countRaw(buildSearchQuery(query, countOnly = true))

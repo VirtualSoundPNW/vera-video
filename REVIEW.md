@@ -23,14 +23,17 @@ periodic full sync, `ExistingPeriodicWorkPolicy.UPDATE` with a retry cap,
 `distinctUntilChanged()` on repository flows, and `INSERT OR IGNORE` in
 `addVideo`.
 
+#9 is fully addressed: lists select a projection without descriptions or
+tags, and Browse pages through results with Paging 3 (40 rows per load, at
+most 200 held).
+
 Partially addressed:
 
-- **#9:** lists use a projection without descriptions or tags, but not Paging.
 - **#12:** the WAL file is backed up and the sync cursor is not, but the
   catalog still shares a database file with user data (see "Split the
   databases").
 
-Still open from Ideas: split databases, Paging 3, type-safe Navigation,
+Still open from Ideas: split databases, type-safe Navigation,
 thumbnail size (a backend question), a "last synced" indicator, and
 drag-to-reorder.
 
