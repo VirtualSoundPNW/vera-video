@@ -4,6 +4,8 @@ import androidx.lifecycle.SavedStateHandle
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import androidx.paging.testing.asSnapshot
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -45,7 +47,11 @@ class BrowseViewModelTest {
         handle,
     )
 
-    private suspend fun BrowseViewModel.loaded() = uiState.first { !it.isLoading }
+    /** The ids the list would show, once its first page has loaded. */
+    private suspend fun BrowseViewModel.shownIds() = videos.asSnapshot().map { it.videoId }
+
+    /** The first query the screen state reports beyond the placeholder initial value. */
+    private suspend fun BrowseViewModel.reportedQuery() = uiState.drop(1).first().query
 
     // Opened from a saved search, the first results shown must already be
     // that search's, not a flash of the whole catalog while it loads.
@@ -54,10 +60,10 @@ class BrowseViewModelTest {
         graph.seedVideos(video("a", title = "Chastity Belt"), video("b", title = "Something else"))
         val savedId = graph.savedSearchRepository.save("Belt", SearchQuery(text = "chastity"))
 
-        val state = viewModel(SavedStateHandle(mapOf(Routes.ARG_SAVED_SEARCH_ID to savedId))).loaded()
+        val vm = viewModel(SavedStateHandle(mapOf(Routes.ARG_SAVED_SEARCH_ID to savedId)))
 
-        assertThat(state.query.text).isEqualTo("chastity")
-        assertThat(state.videos.map { it.videoId }).containsExactly("a")
+        assertThat(vm.shownIds()).containsExactly("a")
+        assertThat(vm.uiState.first { it.query.text.isNotEmpty() }.query.text).isEqualTo("chastity")
     }
 
     // The query lives in SavedStateHandle, so process death does not lose
@@ -68,13 +74,13 @@ class BrowseViewModelTest {
         val savedId = graph.savedSearchRepository.save("Belt", SearchQuery(text = "chastity"))
         val handle = SavedStateHandle(mapOf(Routes.ARG_SAVED_SEARCH_ID to savedId))
         viewModel(handle).apply {
-            loaded()
+            shownIds() // the saved search has been applied
             onQueryTextChange("live")
             onChannelFilterChange("UCvera")
             onSortOrderChange(SortOrder.OLDEST)
         }
 
-        val restored = viewModel(handle).loaded().query
+        val restored = viewModel(handle).reportedQuery()
 
         assertThat(restored).isEqualTo(
             SearchQuery(text = "live", channelId = "UCvera", sortOrder = SortOrder.OLDEST),
