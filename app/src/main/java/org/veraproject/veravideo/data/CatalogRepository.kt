@@ -1,22 +1,31 @@
 package org.veraproject.veravideo.data
 
+import android.database.sqlite.SQLiteException
+import android.util.Log
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
 import org.veraproject.veravideo.data.local.ChannelSummary
 import org.veraproject.veravideo.data.local.VideoDao
-import org.veraproject.veravideo.data.local.VideoStatus
 import org.veraproject.veravideo.data.prefs.SyncPrefs
 import org.veraproject.veravideo.data.remote.CatalogApi
 import org.veraproject.veravideo.domain.SearchQuery
 import org.veraproject.veravideo.domain.Video
 import java.io.IOException
+import java.time.Duration
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 
 sealed interface SyncResult {
-    data class Updated(val added: Int, val removed: Int) : SyncResult
+    data class Updated(val upserted: Int, val removed: Int) : SyncResult
     data object NotModified : SyncResult
+
+    /** [CatalogRepository.syncIfStale] found the last sync recent enough. */
+    data object Skipped : SyncResult
     data class Failed(val cause: Throwable) : SyncResult
 }
 
@@ -32,39 +41,71 @@ class CatalogRepository @Inject constructor(
     private val videoDao: VideoDao,
     private val syncPrefs: SyncPrefs,
 ) {
+    /**
+     * Serializes syncs. The Browse screen, pull-to-refresh and the periodic
+     * worker can all ask at once; run concurrently, they would read the same
+     * cursor and race to record theirs, and a full sync finishing after a
+     * delta could rewind it.
+     */
+    private val syncMutex = Mutex()
 
     fun observeVideos(query: SearchQuery): Flow<List<Video>> =
-        videoDao.search(query).map { entities -> entities.map { it.toDomain() } }
+        videoDao.search(query)
+            .distinctUntilChanged()
+            .map { items -> items.map { it.toDomain() } }
+
+    /** How many videos [query] matches, counted in SQL. */
+    fun observeMatchCount(query: SearchQuery): Flow<Int> =
+        videoDao.count(query).distinctUntilChanged()
 
     fun observeVideo(videoId: String): Flow<Video?> =
         videoDao.observeVideo(videoId).map { it?.toDomain() }
 
-    fun observeVideoAvailability(videoId: String): Flow<Boolean?> =
-        videoDao.observeVideo(videoId).map { it?.isAvailable }
-
-    fun observeChannels(): Flow<List<ChannelSummary>> = videoDao.observeChannels()
-
-    fun observeCatalogSize(): Flow<Int> = videoDao.observeActiveCount()
-
-    val lastSyncedAt: Flow<Instant?> get() = syncPrefs.lastSyncedAt
-
-    suspend fun getVideos(videoIds: List<String>): List<Video> =
-        videoDao.getByIds(videoIds).map { it.toDomain() }
+    fun observeChannels(): Flow<List<ChannelSummary>> = videoDao.observeChannels().distinctUntilChanged()
 
     /**
      * Pull changes from the backend.
      *
      * Uses the stored cursor for a delta and the stored ETag to short-circuit
-     * on 304. Network failure is reported, not thrown: the local catalog is
-     * still perfectly usable and callers decide whether to surface it.
+     * on 304, except every [FULL_SYNC_INTERVAL], when it fetches the whole
+     * catalog: deltas never re-send a row the app missed (one dropped for a
+     * malformed date, say), and a full response reconciles that.
+     *
+     * Failure is reported, not thrown: the local catalog is still perfectly
+     * usable and callers decide whether to surface it. That includes a body
+     * that is not the catalog at all, such as a captive portal's login page.
      */
-    suspend fun sync(): SyncResult = try {
-        val cursor = syncPrefs.currentCursor()
-        val response = api.getCatalog(since = cursor, ifNoneMatch = syncPrefs.currentEtag())
+    suspend fun sync(): SyncResult = syncMutex.withLock { syncLocked() }
+
+    /**
+     * [sync], unless the last successful one finished within [maxAge]. For
+     * automatic refreshes, so that opening a screen does not hit the network
+     * every time.
+     */
+    suspend fun syncIfStale(maxAge: Duration): SyncResult = syncMutex.withLock {
+        val last = syncPrefs.current().lastSyncedAt
+        if (last != null && Duration.between(last, Instant.now()) < maxAge) {
+            SyncResult.Skipped
+        } else {
+            syncLocked()
+        }
+    }
+
+    private suspend fun syncLocked(): SyncResult = try {
+        val state = syncPrefs.current()
+        val now = Instant.now()
+        val forceFull = state.lastFullSyncAt == null ||
+            Duration.between(state.lastFullSyncAt, now) >= FULL_SYNC_INTERVAL
+        val cursor = if (forceFull) null else state.cursor
+        val etag = if (forceFull) null else state.etag
+
+        val response = api.getCatalog(since = cursor, ifNoneMatch = etag)
 
         when {
             response.code() == HTTP_NOT_MODIFIED -> {
-                syncPrefs.recordSync(cursor, response.headers()[HEADER_ETAG], Instant.now())
+                // A 304 should repeat the ETag but need not; one that omits it
+                // still means our copy is current, so keep the one we sent.
+                syncPrefs.recordSync(cursor, response.headers()[HEADER_ETAG] ?: etag, now, full = false)
                 SyncResult.NotModified
             }
 
@@ -72,56 +113,41 @@ class CatalogRepository @Inject constructor(
 
             else -> {
                 val body = response.body() ?: return SyncResult.Failed(IOException("catalog sync returned no body"))
-                val applied = apply(body.videos.mapNotNull { it.toEntity() }, isDelta = body.delta)
-                syncPrefs.recordSync(body.cursor ?: cursor, response.headers()[HEADER_ETAG], Instant.now())
-                applied
+                val videos = body.videos.mapNotNull { it.toEntity() }
+                if (videos.size < body.videos.size) {
+                    val dropped = body.videos.map { it.videoId } - videos.map { it.videoId }.toSet()
+                    Log.w(TAG, "dropped ${dropped.size} video(s) with malformed timestamps: $dropped")
+                }
+                val removed = videoDao.applyCatalog(videos, isDelta = body.delta)
+                syncPrefs.recordSync(body.cursor ?: cursor, response.headers()[HEADER_ETAG], now, full = !body.delta)
+                SyncResult.Updated(upserted = videos.size, removed = removed)
             }
         }
     } catch (e: IOException) {
         SyncResult.Failed(e)
     } catch (e: retrofit2.HttpException) {
         SyncResult.Failed(e)
+    } catch (e: SerializationException) {
+        SyncResult.Failed(e)
+    } catch (e: SQLiteException) {
+        SyncResult.Failed(e)
     }
 
-    private suspend fun apply(
-        videos: List<org.veraproject.veravideo.data.local.VideoEntity>,
-        isDelta: Boolean,
-    ): SyncResult.Updated {
-        videoDao.upsertAll(videos)
-
-        // A full response lists only what is currently active, so anything
-        // active locally but absent from it is gone. Reconciling this way —
-        // rather than wiping the table — keeps rows that playlists point at.
-        // Deltas carry their own 'removed' rows, so no reconciliation needed.
-        var removed = 0
-        if (!isDelta) {
-            val returned = videos.mapTo(HashSet()) { it.videoId }
-            val stale = videoDao.activeVideoIds().filterNot { it in returned }
-            stale.chunked(SQLITE_VARIABLE_CHUNK).forEach { chunk ->
-                videoDao.updateStatus(chunk, VideoStatus.REMOVED)
-            }
-            removed = stale.size
-        } else {
-            removed = videos.count { it.status == VideoStatus.REMOVED }
-        }
-
-        return SyncResult.Updated(added = videos.size, removed = removed)
-    }
-
-    /** Drops the cached catalog and forces the next sync to fetch everything. */
-    suspend fun clearCache() {
-        videoDao.clear()
+    /**
+     * Drops the cached catalog and forces the next sync to fetch everything.
+     * Videos that a playlist points at are kept, so no entry is orphaned.
+     */
+    suspend fun clearCache() = syncMutex.withLock {
+        videoDao.clearUnreferenced()
         syncPrefs.reset()
     }
 
     private companion object {
+        const val TAG = "CatalogRepository"
         const val HTTP_NOT_MODIFIED = 304
         const val HEADER_ETAG = "ETag"
 
-        /**
-         * SQLite caps host parameters per statement (999 on many Android
-         * versions), so `IN (...)` lists are chunked well below it.
-         */
-        const val SQLITE_VARIABLE_CHUNK = 500
+        /** How often a full catalog replaces deltas, as a reconciliation safety net. */
+        val FULL_SYNC_INTERVAL: Duration = Duration.ofDays(7)
     }
 }

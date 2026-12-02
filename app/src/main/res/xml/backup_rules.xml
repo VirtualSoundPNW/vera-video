@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Playlists and saved searches are user-created and worth backing up. The video
-  catalog is a cache and re-syncs from the backend, so it is excluded.
+  Android 11 and below. Mirrors data_extraction_rules.xml; see there for why.
 -->
 <full-backup-content>
     <include domain="database" path="vera-video.db" />
-    <include domain="sharedpref" path="." />
+    <include domain="database" path="vera-video.db-wal" />
 </full-backup-content>

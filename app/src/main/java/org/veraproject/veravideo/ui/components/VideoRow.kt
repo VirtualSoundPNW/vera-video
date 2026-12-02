@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,13 +116,26 @@ private fun Thumbnail(
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
     ) {
+        // The scrim is drawn after the image (drawWithContent), not as a
+        // background: a background sits behind the content, and a loaded
+        // thumbnail would cover it completely.
+        val scrim = MaterialTheme.colorScheme.scrim.copy(alpha = DIMMED_SCRIM_ALPHA)
         AsyncImage(
             model = video.thumbnailUrl,
             contentDescription = stringResource(R.string.thumbnail_of, video.title),
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (dimmed) Modifier.background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.4f)) else Modifier),
+                .then(
+                    if (dimmed) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            drawRect(scrim)
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
 
         // Duration sits on a scrim so it stays legible over any thumbnail.
@@ -140,3 +154,4 @@ private fun Thumbnail(
 }
 
 private const val DISABLED_ALPHA = 0.5f
+private const val DIMMED_SCRIM_ALPHA = 0.6f

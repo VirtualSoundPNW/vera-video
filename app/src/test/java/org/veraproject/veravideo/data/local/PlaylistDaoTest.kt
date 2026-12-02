@@ -131,7 +131,7 @@ class PlaylistDaoTest {
         val id = createPlaylist()
         listOf("a", "b", "c").forEach { dao.addVideo(id, it, now) }
 
-        dao.moveVideo(id, fromIndex = 0, toIndex = 2, now = now)
+        dao.moveVideoBy(id, "a", offset = 2, now = now)
 
         assertThat(order(id)).containsExactly("b", "c", "a").inOrder()
     }
@@ -142,7 +142,7 @@ class PlaylistDaoTest {
         val id = createPlaylist()
         listOf("a", "b", "c").forEach { dao.addVideo(id, it, now) }
 
-        dao.moveVideo(id, fromIndex = 2, toIndex = 0, now = now)
+        dao.moveVideoBy(id, "c", offset = -2, now = now)
 
         assertThat(order(id)).containsExactly("c", "a", "b").inOrder()
     }
@@ -153,7 +153,7 @@ class PlaylistDaoTest {
         val id = createPlaylist()
         listOf("a", "b").forEach { dao.addVideo(id, it, now) }
 
-        dao.moveVideo(id, fromIndex = 0, toIndex = 5, now = now)
+        dao.moveVideoBy(id, "a", offset = 5, now = now)
 
         assertThat(order(id)).containsExactly("a", "b").inOrder()
     }
@@ -164,9 +164,35 @@ class PlaylistDaoTest {
         val id = createPlaylist()
         listOf("a", "b").forEach { dao.addVideo(id, it, now) }
 
-        dao.moveVideo(id, fromIndex = 1, toIndex = 1, now = now)
+        dao.moveVideoBy(id, "b", offset = 0, now = now)
 
         assertThat(order(id)).containsExactly("a", "b").inOrder()
+    }
+
+    @Test
+    fun `moving a video that is not in the playlist changes nothing`() = runTest {
+        seedVideos("a", "b")
+        val id = createPlaylist()
+        listOf("a", "b").forEach { dao.addVideo(id, it, now) }
+
+        dao.moveVideoBy(id, "zzz", offset = 1, now = now)
+
+        assertThat(order(id)).containsExactly("a", "b").inOrder()
+    }
+
+    // Moves are relative to the current order, so two quick taps on "move
+    // down" move the item twice, rather than the second tap acting on a stale
+    // index and moving whatever now sits there.
+    @Test
+    fun `repeated moves act on the current order`() = runTest {
+        seedVideos("a", "b", "c")
+        val id = createPlaylist()
+        listOf("a", "b", "c").forEach { dao.addVideo(id, it, now) }
+
+        dao.moveVideoBy(id, "a", offset = 1, now = now)
+        dao.moveVideoBy(id, "a", offset = 1, now = now)
+
+        assertThat(order(id)).containsExactly("b", "c", "a").inOrder()
     }
 
     @Test
@@ -221,14 +247,19 @@ class PlaylistDaoTest {
         assertThat(videos.first { it.videoId == "gone" }.status).isEqualTo(VideoStatus.REMOVED)
     }
 
+    // The list's count must agree with what the detail screen can show; an
+    // entry whose video row is missing appears in neither.
     @Test
-    fun `reports which playlists contain a video`() = runTest {
+    fun `summary count matches the entries the detail screen shows`() = runTest {
         seedVideos("a")
-        val first = createPlaylist("First")
-        createPlaylist("Second")
-        dao.addVideo(first, "a", now)
+        val id = createPlaylist()
+        dao.addVideo(id, "a", now)
+        dao.insertItem(PlaylistItemEntity(id, "missing", position = 1))
 
-        assertThat(dao.observePlaylistIdsContaining("a").first()).containsExactly(first)
+        val summary = dao.observePlaylists().first().single()
+
+        assertThat(summary.videoCount).isEqualTo(dao.observePlaylistVideos(id).first().size)
+        assertThat(summary.videoCount).isEqualTo(1)
     }
 
     @Test

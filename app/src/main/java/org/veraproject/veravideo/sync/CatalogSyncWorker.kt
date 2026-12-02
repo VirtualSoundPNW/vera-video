@@ -26,11 +26,11 @@ class CatalogSyncWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result = when (val result = catalogRepository.sync()) {
         is SyncResult.Updated -> {
-            Log.i(TAG, "catalog synced: ${result.added} upserted, ${result.removed} removed")
+            Log.i(TAG, "catalog synced: ${result.upserted} upserted, ${result.removed} removed")
             Result.success()
         }
 
-        SyncResult.NotModified -> Result.success()
+        SyncResult.NotModified, SyncResult.Skipped -> Result.success()
 
         // Retry rather than fail: the usual cause is no connectivity, and
         // WorkManager backs off on our behalf.

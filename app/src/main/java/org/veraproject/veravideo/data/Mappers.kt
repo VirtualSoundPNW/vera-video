@@ -3,6 +3,7 @@ package org.veraproject.veravideo.data
 import org.veraproject.veravideo.data.local.PlaylistSummary
 import org.veraproject.veravideo.data.local.SavedSearchEntity
 import org.veraproject.veravideo.data.local.VideoEntity
+import org.veraproject.veravideo.data.local.VideoListItem
 import org.veraproject.veravideo.data.local.VideoStatus
 import org.veraproject.veravideo.data.remote.CatalogVideoDto
 import org.veraproject.veravideo.domain.Playlist
@@ -47,16 +48,24 @@ private fun parseInstantOrNull(value: String): Instant? =
 fun VideoEntity.toDomain(): Video = Video(
     videoId = videoId,
     title = title,
-    description = description,
     channelId = channelId,
     channelTitle = channelTitle,
     publishedAt = publishedAt,
     durationSeconds = durationSeconds,
     thumbnailUrl = thumbnailUrl,
-    tags = tags,
+    isAvailable = status == VideoStatus.ACTIVE,
 )
 
-val VideoEntity.isAvailable: Boolean get() = status == VideoStatus.ACTIVE
+fun VideoListItem.toDomain(): Video = Video(
+    videoId = videoId,
+    title = title,
+    channelId = channelId,
+    channelTitle = channelTitle,
+    publishedAt = publishedAt,
+    durationSeconds = durationSeconds,
+    thumbnailUrl = thumbnailUrl,
+    isAvailable = status == VideoStatus.ACTIVE,
+)
 
 fun SavedSearchEntity.toDomain(): SavedSearch = SavedSearch(
     id = id,

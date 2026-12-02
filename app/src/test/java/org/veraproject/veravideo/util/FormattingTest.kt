@@ -68,4 +68,12 @@ class FormattingTest {
 
         assertThat(formatDate(instant, ZoneId.of("UTC"), Locale.FRANCE)).isEqualTo("1 mai 2026")
     }
+
+    // Each locale orders the date its own way, rather than one fixed pattern.
+    @Test
+    fun `formats a date in the order the locale uses`() {
+        val instant = Instant.parse("2026-05-01T12:00:00Z")
+
+        assertThat(formatDate(instant, ZoneId.of("UTC"), Locale.US)).isEqualTo("May 1, 2026")
+    }
 }

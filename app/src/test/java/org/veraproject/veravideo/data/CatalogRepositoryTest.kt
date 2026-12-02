@@ -3,6 +3,7 @@ package org.veraproject.veravideo.data
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
@@ -10,10 +11,11 @@ import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFact
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.MediaType.Companion.toMediaType
@@ -22,14 +24,18 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.veraproject.veravideo.data.local.PlaylistEntity
 import org.veraproject.veravideo.data.local.VeraDatabase
 import org.veraproject.veravideo.data.local.VideoDao
 import org.veraproject.veravideo.data.local.VideoStatus
 import org.veraproject.veravideo.data.prefs.SyncPrefs
 import org.veraproject.veravideo.data.remote.CatalogApi
+import org.veraproject.veravideo.di.AppModule
 import org.veraproject.veravideo.domain.SearchQuery
 import retrofit2.Retrofit
 import java.io.File
+import java.time.Duration
+import java.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
 class CatalogRepositoryTest {
@@ -60,7 +66,8 @@ class CatalogRepositoryTest {
         dataStoreScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         dataStore = PreferenceDataStoreFactory.create(scope = dataStoreScope) { dataStoreFile }
 
-        val json = Json { ignoreUnknownKeys = true }
+        // The production instance, so lenient-parsing settings are tested too.
+        val json = AppModule.provideJson()
         val api = Retrofit.Builder()
             .baseUrl(server.url("/"))
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
@@ -180,7 +187,7 @@ class CatalogRepositoryTest {
         val result = repository.sync()
 
         assertThat(storedIds()).containsExactly("a")
-        assertThat(videoDao.getByIds(listOf("b")).single().status).isEqualTo(VideoStatus.REMOVED)
+        assertThat(videoDao.observeVideo("b").first()!!.status).isEqualTo(VideoStatus.REMOVED)
         assertThat((result as SyncResult.Updated).removed).isEqualTo(1)
     }
 
@@ -193,7 +200,7 @@ class CatalogRepositoryTest {
         repository.sync()
 
         // Still present, just not active.
-        assertThat(videoDao.getByIds(listOf("b"))).hasSize(1)
+        assertThat(videoDao.observeVideo("b").first()).isNotNull()
     }
 
     @Test
@@ -206,7 +213,7 @@ class CatalogRepositoryTest {
         repository.sync()
 
         assertThat(storedIds()).containsExactly("a")
-        assertThat(videoDao.getByIds(listOf("b")).single().status).isEqualTo(VideoStatus.REMOVED)
+        assertThat(videoDao.observeVideo("b").first()!!.status).isEqualTo(VideoStatus.REMOVED)
     }
 
     @Test
@@ -229,7 +236,7 @@ class CatalogRepositoryTest {
         enqueue(catalogJson(videoJson("a", title = "New"), delta = true))
         repository.sync()
 
-        assertThat(videoDao.getByIds(listOf("a")).single().title).isEqualTo("New")
+        assertThat(videoDao.observeVideo("a").first()!!.title).isEqualTo("New")
     }
 
     @Test
@@ -286,5 +293,119 @@ class CatalogRepositoryTest {
         repository.sync()
 
         assertThat(server.takeRequest().url.queryParameter("since")).isNull()
+    }
+
+    // Deleting a video row a playlist points at would orphan the entry: the
+    // detail screen's join would hide it while the list still counted it.
+    @Test
+    fun `clearing the cache keeps videos that a playlist references`() = runTest {
+        enqueue(catalogJson(listOf(videoJson("a"), videoJson("b")).joinToString(",")))
+        repository.sync()
+        val playlists = database.playlistDao()
+        val playlistId = playlists.insertPlaylist(PlaylistEntity(name = "Mine", createdAt = EPOCH, updatedAt = EPOCH))
+        playlists.addVideo(playlistId, "b", EPOCH)
+
+        repository.clearCache()
+
+        assertThat(videoDao.observeVideo("a").first()).isNull()
+        assertThat(videoDao.observeVideo("b").first()).isNotNull()
+        assertThat(playlists.observePlaylistVideos(playlistId).first().map { it.videoId }).containsExactly("b")
+    }
+
+    // A captive portal answers every request with its own HTML login page and
+    // a 200. That is not an IOException, and it must not crash the app.
+    @Test
+    fun `a body that is not the catalog is reported rather than thrown`() = runTest {
+        enqueue("<html><body>Sign in to Wi-Fi</body></html>")
+
+        val result = repository.sync()
+
+        assertThat(result).isInstanceOf(SyncResult.Failed::class.java)
+    }
+
+    @Test
+    fun `a response missing required fields is reported rather than thrown`() = runTest {
+        enqueue("{}")
+
+        val result = repository.sync()
+
+        assertThat(result).isInstanceOf(SyncResult.Failed::class.java)
+    }
+
+    // A 304 should repeat the ETag but need not. If dropping it also dropped
+    // ours, every other sync would be a full download instead of a 304.
+    @Test
+    fun `a 304 without an etag keeps the stored one`() = runTest {
+        enqueue(catalogJson(videoJson("a")), etag = "W/\"1\"")
+        repository.sync()
+        server.takeRequest()
+
+        enqueue("", code = 304)
+        repository.sync()
+        server.takeRequest()
+
+        enqueue("", code = 304)
+        repository.sync()
+
+        assertThat(server.takeRequest().headers["If-None-Match"]).isEqualTo("W/\"1\"")
+    }
+
+    // Launch, pull-to-refresh and the worker can all sync at once. Run in
+    // parallel, both would request without a cursor and race to record theirs.
+    @Test
+    fun `concurrent syncs run one after the other`() = runTest {
+        enqueue(catalogJson(videoJson("a"), cursor = "2026-07-05T00:00:00Z"))
+        enqueue(catalogJson("", delta = true))
+
+        listOf(async { repository.sync() }, async { repository.sync() }).awaitAll()
+
+        assertThat(server.takeRequest().url.queryParameter("since")).isNull()
+        assertThat(server.takeRequest().url.queryParameter("since")).isEqualTo("2026-07-05T00:00:00Z")
+    }
+
+    @Test
+    fun `an automatic refresh is skipped when the last sync is recent`() = runTest {
+        enqueue(catalogJson(videoJson("a")))
+        repository.sync()
+
+        val result = repository.syncIfStale(Duration.ofHours(1))
+
+        assertThat(result).isEqualTo(SyncResult.Skipped)
+        assertThat(server.requestCount).isEqualTo(1)
+    }
+
+    @Test
+    fun `an automatic refresh syncs when the last sync is old`() = runTest {
+        enqueue(catalogJson(videoJson("a")))
+        repository.sync()
+
+        enqueue(catalogJson("", delta = true))
+        val result = repository.syncIfStale(Duration.ZERO)
+
+        assertThat(result).isInstanceOf(SyncResult.Updated::class.java)
+        assertThat(server.requestCount).isEqualTo(2)
+    }
+
+    // Deltas never re-send a row the app missed, so a periodic full fetch is
+    // the safety net that reconciles the local copy.
+    @Test
+    fun `a week after the last full sync the next sync fetches everything`() = runTest {
+        enqueue(catalogJson(videoJson("a"), cursor = "2026-07-05T00:00:00Z"), etag = "W/\"1\"")
+        repository.sync()
+        server.takeRequest()
+        dataStore.edit { prefs ->
+            prefs[SyncPrefs.KEY_LAST_FULL_SYNC_AT] = Instant.now().minus(Duration.ofDays(8)).toEpochMilli()
+        }
+
+        enqueue(catalogJson(videoJson("a")))
+        repository.sync()
+
+        val request = server.takeRequest()
+        assertThat(request.url.queryParameter("since")).isNull()
+        assertThat(request.headers["If-None-Match"]).isNull()
+    }
+
+    private companion object {
+        val EPOCH: Instant = Instant.EPOCH
     }
 }

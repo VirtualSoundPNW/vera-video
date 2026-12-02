@@ -12,7 +12,7 @@ import androidx.room.TypeConverters
         PlaylistEntity::class,
         PlaylistItemEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)

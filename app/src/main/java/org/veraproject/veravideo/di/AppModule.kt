@@ -16,6 +16,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import org.veraproject.veravideo.BuildConfig
+import org.veraproject.veravideo.data.local.Migrations
 import org.veraproject.veravideo.data.local.PlaylistDao
 import org.veraproject.veravideo.data.local.SavedSearchDao
 import org.veraproject.veravideo.data.local.VeraDatabase
@@ -33,6 +34,7 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): VeraDatabase =
         Room.databaseBuilder(context, VeraDatabase::class.java, VeraDatabase.NAME)
+            .addMigrations(*Migrations.ALL)
             .build()
 
     @Provides

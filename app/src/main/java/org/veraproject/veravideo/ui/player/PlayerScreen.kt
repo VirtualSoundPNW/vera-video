@@ -22,6 +22,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -30,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -45,10 +48,13 @@ import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstan
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
+import kotlinx.coroutines.launch
 import org.veraproject.veravideo.R
+import org.veraproject.veravideo.ui.components.EmptyState
 import org.veraproject.veravideo.ui.components.VideoRow
 import org.veraproject.veravideo.util.ShareLinks
 import org.veraproject.veravideo.util.formatDate
+import org.veraproject.veravideo.util.tryStartActivity
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,9 +71,18 @@ fun PlayerScreen(
     // click lambda: LocalContext reads are not invalidated by configuration
     // changes, so a locale switch would leave a stale label behind.
     val shareVideoLabel = stringResource(R.string.share_video)
+    val linkFailedMessage = stringResource(R.string.link_failed)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val openIntent: (Intent) -> Unit = { intent ->
+        if (!context.tryStartActivity(intent)) {
+            scope.launch { snackbarHostState.showSnackbar(linkFailedMessage) }
+        }
+    }
 
     Scaffold(
         modifier = modifier,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.now_playing)) },
@@ -87,7 +102,7 @@ fun PlayerScreen(
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, ShareLinks.videoShareText(video.title, video.videoId))
                                 }
-                                context.startActivity(Intent.createChooser(share, shareVideoLabel))
+                                openIntent(Intent.createChooser(share, shareVideoLabel))
                             },
                         ) {
                             Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share_video))
@@ -95,7 +110,7 @@ fun PlayerScreen(
 
                         IconButton(
                             onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, video.watchUrl.toUri()))
+                                openIntent(Intent(Intent.ACTION_VIEW, ShareLinks.videoUrl(video.videoId).toUri()))
                             },
                         ) {
                             Icon(
@@ -109,8 +124,18 @@ fun PlayerScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.padding(padding)) {
+            if (state.notFound) {
+                EmptyState(
+                    title = stringResource(R.string.video_not_found_title),
+                    body = stringResource(R.string.video_not_found_body),
+                )
+                return@Column
+            }
+
             EmbeddedPlayer(
                 videoId = currentVideo?.videoId,
+                startPositionFor = viewModel::startPositionFor,
+                onProgress = viewModel::onPlaybackProgress,
                 onVideoEnded = viewModel::onVideoEnded,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -159,6 +184,8 @@ fun PlayerScreen(
 @Composable
 private fun EmbeddedPlayer(
     videoId: String?,
+    startPositionFor: (videoId: String) -> Float,
+    onProgress: (videoId: String, seconds: Float) -> Unit,
     onVideoEnded: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -168,6 +195,7 @@ private fun EmbeddedPlayer(
     // The listener is created once with the view, so it must read the current
     // callback rather than capture the one from first composition.
     val currentOnVideoEnded by rememberUpdatedState(onVideoEnded)
+    val currentOnProgress by rememberUpdatedState(onProgress)
 
     val playerView = remember {
         // Held here so DisposableEffect can release the WebView it owns; leaking
@@ -186,8 +214,20 @@ private fun EmbeddedPlayer(
 
                 initialize(
                     object : AbstractYouTubePlayerListener() {
+                        // The id the player itself reports, so progress is
+                        // never credited to a video that has not loaded yet.
+                        private var loadedVideoId: String? = null
+
                         override fun onReady(youTubePlayer: YouTubePlayer) {
                             player.value = youTubePlayer
+                        }
+
+                        override fun onVideoId(youTubePlayer: YouTubePlayer, videoId: String) {
+                            loadedVideoId = videoId
+                        }
+
+                        override fun onCurrentSecond(youTubePlayer: YouTubePlayer, second: Float) {
+                            loadedVideoId?.let { currentOnProgress(it, second) }
                         }
 
                         override fun onStateChange(
@@ -205,10 +245,11 @@ private fun EmbeddedPlayer(
     )
 
     // Load whenever the video changes, and once the player becomes ready —
-    // whichever happens last.
+    // whichever happens last. A recreated player (rotation, process death)
+    // resumes where the previous one was rather than at 0:00.
     LaunchedEffect(videoId, player.value) {
         val youTubePlayer = player.value ?: return@LaunchedEffect
-        if (videoId != null) youTubePlayer.loadVideo(videoId, 0f)
+        if (videoId != null) youTubePlayer.loadVideo(videoId, startPositionFor(videoId))
     }
 
     DisposableEffect(Unit) {
@@ -260,11 +301,10 @@ private fun UpNextList(
         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
     )
 
+    val firstUpNextIndex = state.currentIndex + 1
     LazyColumn(modifier = Modifier.fillMaxSize()) {
-        itemsIndexed(state.queue, key = { _, video -> video.videoId }) { index, video ->
-            if (index > state.currentIndex) {
-                VideoRow(video = video, onClick = { onSelect(index) })
-            }
+        itemsIndexed(state.upNext, key = { _, video -> video.videoId }) { offset, video ->
+            VideoRow(video = video, onClick = { onSelect(firstUpNextIndex + offset) })
         }
     }
 }

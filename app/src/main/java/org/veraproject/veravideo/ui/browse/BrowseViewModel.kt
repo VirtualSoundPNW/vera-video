@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -26,6 +27,7 @@ import org.veraproject.veravideo.domain.SearchQuery
 import org.veraproject.veravideo.domain.SortOrder
 import org.veraproject.veravideo.domain.Video
 import org.veraproject.veravideo.ui.navigation.Routes
+import java.time.Duration
 import java.time.Instant
 import javax.inject.Inject
 
@@ -46,12 +48,26 @@ class BrowseViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
     private val savedSearchRepository: SavedSearchRepository,
     private val playlistRepository: PlaylistRepository,
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     private val savedSearchId: Long = savedStateHandle[Routes.ARG_SAVED_SEARCH_ID] ?: Routes.NO_SAVED_SEARCH
 
-    private val query = MutableStateFlow(SearchQuery())
+    /**
+     * The query survives process death through [savedStateHandle]. A restored
+     * query wins over the saved search this screen was opened with, so coming
+     * back to the app does not undo what the user changed since.
+     */
+    private val restoredQuery: SearchQuery? = savedStateHandle.restoreQuery()
+    private val query = MutableStateFlow(restoredQuery ?: SearchQuery())
+
+    /**
+     * False until the opening query is known. When Browse is opened from a
+     * saved search, that search loads asynchronously, and running the empty
+     * query meanwhile would flash the whole catalog first.
+     */
+    private val queryReady = MutableStateFlow(restoredQuery != null || savedSearchId == Routes.NO_SAVED_SEARCH)
+
     private val isSyncing = MutableStateFlow(false)
     private val syncFailed = MutableStateFlow(false)
 
@@ -72,8 +88,10 @@ class BrowseViewModel @Inject constructor(
 
     private val effectiveQuery = combine(debouncedText, filters) { text, filters -> filters.copy(text = text) }
 
-    private val videos: StateFlow<List<Video>?> = effectiveQuery
-        .flatMapLatest { catalogRepository.observeVideos(it) }
+    private val videos: StateFlow<List<Video>?> = queryReady
+        .flatMapLatest { ready ->
+            if (ready) effectiveQuery.flatMapLatest { catalogRepository.observeVideos(it) } else flowOf(null)
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     val uiState: StateFlow<BrowseUiState> = combine(
@@ -96,42 +114,48 @@ class BrowseViewModel @Inject constructor(
 
     init {
         // Opened from the Searches tab: start with that search applied.
-        if (savedSearchId != Routes.NO_SAVED_SEARCH) {
+        if (!queryReady.value) {
             viewModelScope.launch {
-                savedSearchRepository.get(savedSearchId)?.let { saved -> query.value = saved.query }
+                savedSearchRepository.get(savedSearchId)?.let { saved -> updateQuery { saved.query } }
+                queryReady.value = true
             }
         }
 
-        // Refresh on open so a returning user sees new videos without pulling.
-        refresh()
+        // Refresh on open so a returning user sees new videos without pulling,
+        // but not on every visit: a new Browse instance is created each time a
+        // saved search is opened, and the catalog changes a few times a day.
+        sync { catalogRepository.syncIfStale(AUTO_REFRESH_MAX_AGE) }
     }
 
-    fun onQueryTextChange(text: String) = query.update { it.copy(text = text) }
+    fun onQueryTextChange(text: String) = updateQuery { it.copy(text = text) }
 
-    fun onChannelFilterChange(channelId: String?) = query.update { it.copy(channelId = channelId) }
+    fun onChannelFilterChange(channelId: String?) = updateQuery { it.copy(channelId = channelId) }
 
-    fun onSortOrderChange(sortOrder: SortOrder) = query.update { it.copy(sortOrder = sortOrder) }
+    fun onSortOrderChange(sortOrder: SortOrder) = updateQuery { it.copy(sortOrder = sortOrder) }
 
     fun onDurationFilterChange(min: Int?, max: Int?) =
-        query.update { it.copy(minDurationSeconds = min, maxDurationSeconds = max) }
+        updateQuery { it.copy(minDurationSeconds = min, maxDurationSeconds = max) }
 
     /**
      * Sets the published-date window. Either bound may be null (open-ended); the
      * date-range UI is responsible for keeping `before` at or after `after`.
      */
     fun onDateRangeChange(after: Instant?, before: Instant?) =
-        query.update { it.copy(publishedAfter = after, publishedBefore = before) }
+        updateQuery { it.copy(publishedAfter = after, publishedBefore = before) }
 
-    fun clearFilters() = query.update { SearchQuery(text = it.text) }
+    fun clearFilters() = updateQuery { SearchQuery(text = it.text) }
 
-    fun applyQuery(newQuery: SearchQuery) = query.update { newQuery }
+    /** A user-initiated refresh (pull, or the empty state's button): always hits the network. */
+    fun refresh() = sync { catalogRepository.sync() }
 
-    fun refresh() {
+    private fun sync(block: suspend () -> SyncResult) {
         viewModelScope.launch {
             isSyncing.value = true
-            val result = catalogRepository.sync()
-            syncFailed.value = result is SyncResult.Failed
-            isSyncing.value = false
+            try {
+                syncFailed.value = block() is SyncResult.Failed
+            } finally {
+                isSyncing.value = false
+            }
         }
     }
 
@@ -154,8 +178,47 @@ class BrowseViewModel @Inject constructor(
         }
     }
 
+    private fun updateQuery(transform: (SearchQuery) -> SearchQuery) {
+        query.update(transform)
+        savedStateHandle.saveQuery(query.value)
+    }
+
     private companion object {
         const val STOP_TIMEOUT_MS = 5_000L
         const val TEXT_DEBOUNCE_MS = 250L
+        val AUTO_REFRESH_MAX_AGE: Duration = Duration.ofMinutes(15)
     }
+}
+
+// SearchQuery is not Parcelable, so it is stored field by field. The sort key
+// doubles as the "a query was saved" marker, since it is always written.
+private const val KEY_TEXT = "query.text"
+private const val KEY_CHANNEL = "query.channelId"
+private const val KEY_MIN_DURATION = "query.minDuration"
+private const val KEY_MAX_DURATION = "query.maxDuration"
+private const val KEY_AFTER = "query.publishedAfter"
+private const val KEY_BEFORE = "query.publishedBefore"
+private const val KEY_SORT = "query.sort"
+
+private fun SavedStateHandle.saveQuery(query: SearchQuery) {
+    this[KEY_TEXT] = query.text
+    this[KEY_CHANNEL] = query.channelId
+    this[KEY_MIN_DURATION] = query.minDurationSeconds
+    this[KEY_MAX_DURATION] = query.maxDurationSeconds
+    this[KEY_AFTER] = query.publishedAfter?.toEpochMilli()
+    this[KEY_BEFORE] = query.publishedBefore?.toEpochMilli()
+    this[KEY_SORT] = query.sortOrder.name
+}
+
+private fun SavedStateHandle.restoreQuery(): SearchQuery? {
+    val sort = get<String>(KEY_SORT) ?: return null
+    return SearchQuery(
+        text = get<String>(KEY_TEXT).orEmpty(),
+        channelId = get<String>(KEY_CHANNEL),
+        minDurationSeconds = get<Int>(KEY_MIN_DURATION),
+        maxDurationSeconds = get<Int>(KEY_MAX_DURATION),
+        publishedAfter = get<Long>(KEY_AFTER)?.let(Instant::ofEpochMilli),
+        publishedBefore = get<Long>(KEY_BEFORE)?.let(Instant::ofEpochMilli),
+        sortOrder = SortOrder.entries.firstOrNull { it.name == sort } ?: SortOrder.NEWEST,
+    )
 }
