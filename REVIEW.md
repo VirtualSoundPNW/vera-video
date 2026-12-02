@@ -15,6 +15,25 @@ Severity key:
 Paths are relative to `app/src/main/java/org/veraproject/veravideo/` unless
 they start at the repository root.
 
+## Status
+
+Findings #1–#27 are addressed on branch `fix/review-findings` (PR #30), with
+tests for the behavioural ones. From the Ideas section, the PR also does the
+periodic full sync, `ExistingPeriodicWorkPolicy.UPDATE` with a retry cap,
+`distinctUntilChanged()` on repository flows, and `INSERT OR IGNORE` in
+`addVideo`.
+
+Partially addressed:
+
+- **#9:** lists use a projection without descriptions or tags, but not Paging.
+- **#12:** the WAL file is backed up and the sync cursor is not, but the
+  catalog still shares a database file with user data (see "Split the
+  databases").
+
+Still open from Ideas: split databases, Paging 3, type-safe Navigation,
+thumbnail size (a backend question), a "last synced" indicator, and
+drag-to-reorder.
+
 ---
 
 ## Summary
