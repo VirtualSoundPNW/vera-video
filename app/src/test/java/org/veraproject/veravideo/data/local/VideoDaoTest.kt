@@ -133,9 +133,54 @@ class VideoDaoTest {
     @Test
     fun `stops matching a deleted video`() = runTest {
         dao.upsertAll(listOf(video("a", title = "Chastity Belt")))
-        dao.clear()
+        dao.clearUnreferenced()
 
         assertThat(search(SearchQuery(text = "chastity"))).isEmpty()
+    }
+
+    // The unicode61 tokenizer folds case and strips diacritics, so a band name
+    // is found however it is typed. The default `simple` tokenizer did neither
+    // for non-ASCII text.
+    @Test
+    fun `matches accented names without the accent`() = runTest {
+        dao.upsertAll(listOf(video("a", title = "Sigur Rós live")))
+
+        assertThat(search(SearchQuery(text = "ros"))).containsExactly("a")
+        assertThat(search(SearchQuery(text = "Rós"))).containsExactly("a")
+    }
+
+    @Test
+    fun `folds case of non-ASCII letters`() = runTest {
+        dao.upsertAll(listOf(video("a", title = "Élan Vital")))
+
+        assertThat(search(SearchQuery(text = "élan"))).containsExactly("a")
+        assertThat(search(SearchQuery(text = "ÉLAN"))).containsExactly("a")
+    }
+
+    // Video ids are random text; indexing them made short queries match
+    // videos that had nothing to do with what was typed.
+    @Test
+    fun `does not match on the video id`() = runTest {
+        dao.upsertAll(listOf(video("dQw4w9WgXcQ", title = "Something else entirely")))
+
+        assertThat(search(SearchQuery(text = "dqw"))).isEmpty()
+    }
+
+    @Test
+    fun `counts the same videos the search returns`() = runTest {
+        dao.upsertAll(
+            listOf(
+                video("a", title = "Chastity Belt", durationSeconds = 900),
+                video("b", title = "Chastity Belt acoustic", durationSeconds = 120),
+                video("c", title = "Something else"),
+                video("d", title = "Chastity Belt", status = VideoStatus.REMOVED),
+            ),
+        )
+        val query = SearchQuery(text = "chastity", minDurationSeconds = 600)
+
+        assertThat(dao.count(query).first()).isEqualTo(search(query).size)
+        assertThat(dao.count(query).first()).isEqualTo(1)
+        assertThat(dao.count(SearchQuery()).first()).isEqualTo(3)
     }
 
     // Punctuation is FTS MATCH syntax; unsanitized input throws rather than
@@ -294,6 +339,21 @@ class VideoDaoTest {
         assertThat(search(SearchQuery(sortOrder = SortOrder.LONGEST))).containsExactly("long", "short").inOrder()
     }
 
+    // Equal sort keys (many videos have no duration) are ordered by id, so rows
+    // do not swap places between emissions.
+    @Test
+    fun `breaks sort ties by video id`() = runTest {
+        dao.upsertAll(
+            listOf(
+                video("c", durationSeconds = null),
+                video("a", durationSeconds = null),
+                video("b", durationSeconds = null),
+            ),
+        )
+
+        assertThat(search(SearchQuery(sortOrder = SortOrder.LONGEST))).containsExactly("a", "b", "c").inOrder()
+    }
+
     @Test
     fun `sorts by title ignoring case`() = runTest {
         dao.upsertAll(listOf(video("b", title = "banana"), video("a", title = "Apple")))
@@ -325,7 +385,7 @@ class VideoDaoTest {
     fun `upsert preserves tags round trip`() = runTest {
         dao.upsertAll(listOf(video("a", tags = listOf("punk", "all ages", "seattle"))))
 
-        val stored = dao.getByIds(listOf("a")).single()
+        val stored = dao.observeVideo("a").first()!!
 
         assertThat(stored.tags).containsExactly("punk", "all ages", "seattle").inOrder()
     }

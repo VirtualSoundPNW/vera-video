@@ -17,8 +17,9 @@ class SyncScheduler @Inject constructor(
 ) {
 
     /**
-     * Schedules the daily refresh, keeping any existing schedule so that
-     * relaunching the app does not reset the interval.
+     * Schedules the daily refresh. UPDATE rather than KEEP: relaunching still
+     * does not reset the interval, but a release that changes the interval or
+     * constraints reaches installs that scheduled the old request.
      */
     fun schedulePeriodicSync() {
         val request = PeriodicWorkRequestBuilder<CatalogSyncWorker>(SYNC_INTERVAL_HOURS, TimeUnit.HOURS)
@@ -31,7 +32,7 @@ class SyncScheduler @Inject constructor(
 
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             UNIQUE_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request,
         )
     }

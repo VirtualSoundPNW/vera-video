@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug builds only: lets the app reach a local `wrangler dev` over plain HTTP
+  (see network_security_config.xml). Release builds keep the platform default,
+  which refuses all cleartext traffic.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application android:networkSecurityConfig="@xml/network_security_config" />
+
+</manifest>

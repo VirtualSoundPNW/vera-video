@@ -2,6 +2,7 @@ package org.veraproject.veravideo.data.local
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
@@ -24,11 +25,17 @@ interface PlaylistDao {
      * Playlists with their size and cover image. The cover is the thumbnail of
      * the lowest-positioned item, resolved in SQL so the list does not have to
      * load every playlist's videos.
+     *
+     * The count joins `videos` exactly as [observePlaylistVideos] does, so the
+     * list and the detail screen always agree on how many entries there are.
      */
     @Query(
         """
         SELECT p.id, p.name, p.createdAt, p.updatedAt,
-               (SELECT COUNT(*) FROM playlist_items i WHERE i.playlistId = p.id) AS videoCount,
+               (SELECT COUNT(*)
+                  FROM playlist_items i
+                  JOIN videos v ON v.videoId = i.videoId
+                 WHERE i.playlistId = p.id) AS videoCount,
                (SELECT v.thumbnailUrl
                   FROM playlist_items i
                   JOIN videos v ON v.videoId = i.videoId
@@ -45,26 +52,25 @@ interface PlaylistDao {
     fun observePlaylist(playlistId: Long): Flow<PlaylistEntity?>
 
     /**
-     * The playlist's videos in order.
+     * The playlist's videos in order, with their status.
      *
-     * An INNER JOIN would silently drop entries whose video is not in the local
-     * catalog; the join is on `videos` because an entry without a known video
-     * cannot be rendered at all. Videos that YouTube removed are still present
-     * locally with status 'removed', so those entries survive and the UI marks
-     * them unavailable.
+     * This is an INNER JOIN: an entry whose video row is missing has nothing to
+     * render. That cannot normally happen, because video rows are never deleted
+     * while a playlist references them; videos that YouTube removed stay with
+     * status 'removed', so their entries survive and the UI marks them
+     * unavailable.
      */
     @Query(
         """
-        SELECT v.* FROM playlist_items i
+        SELECT v.videoId, v.title, v.channelId, v.channelTitle, v.publishedAt,
+               v.durationSeconds, v.thumbnailUrl, v.status
+        FROM playlist_items i
         JOIN videos v ON v.videoId = i.videoId
         WHERE i.playlistId = :playlistId
         ORDER BY i.position ASC
         """,
     )
-    fun observePlaylistVideos(playlistId: Long): Flow<List<VideoEntity>>
-
-    @Query("SELECT playlistId FROM playlist_items WHERE videoId = :videoId")
-    fun observePlaylistIdsContaining(videoId: String): Flow<List<Long>>
+    fun observePlaylistVideos(playlistId: Long): Flow<List<VideoListItem>>
 
     @Insert
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
@@ -81,8 +87,9 @@ interface PlaylistDao {
     @Query("SELECT COALESCE(MAX(position), -1) FROM playlist_items WHERE playlistId = :playlistId")
     suspend fun maxPosition(playlistId: Long): Int
 
-    @Insert
-    suspend fun insertItem(item: PlaylistItemEntity)
+    /** Returns the new rowid, or -1 when the video was already in the playlist. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertItem(item: PlaylistItemEntity): Long
 
     @Query("DELETE FROM playlist_items WHERE playlistId = :playlistId AND videoId = :videoId")
     suspend fun deleteItem(playlistId: Long, videoId: String)
@@ -93,18 +100,14 @@ interface PlaylistDao {
     @Query("UPDATE playlist_items SET position = :position WHERE playlistId = :playlistId AND videoId = :videoId")
     suspend fun setPosition(playlistId: Long, videoId: String, position: Int)
 
-    @Query("SELECT COUNT(*) FROM playlist_items WHERE playlistId = :playlistId AND videoId = :videoId")
-    suspend fun countOf(playlistId: Long, videoId: String): Int
-
     /**
      * Append a video, ignoring a video already present so that adding twice is
      * harmless rather than a constraint crash.
      */
     @Transaction
     suspend fun addVideo(playlistId: Long, videoId: String, now: Instant) {
-        if (countOf(playlistId, videoId) > 0) return
-        insertItem(PlaylistItemEntity(playlistId, videoId, maxPosition(playlistId) + 1))
-        touch(playlistId, now)
+        val inserted = insertItem(PlaylistItemEntity(playlistId, videoId, maxPosition(playlistId) + 1))
+        if (inserted != -1L) touch(playlistId, now)
     }
 
     /** Remove a video and close the gap so positions stay dense. */
@@ -116,16 +119,22 @@ interface PlaylistDao {
     }
 
     /**
-     * Move the item at [fromIndex] to [toIndex], shifting the rest.
+     * Move [videoId] by [offset] places (negative is up), shifting the rest.
+     *
+     * The item is named by id and moved relative to where it is *now*, not by
+     * a UI index: two quick taps both act on the current order, rather than the
+     * second one moving whatever happens to sit at a stale index.
      *
      * Reordering rewrites the whole playlist's positions inside one
      * transaction. That is O(n) writes, but n is a hand-curated playlist, and
      * it cannot leave positions duplicated or sparse the way pairwise swaps can.
      */
     @Transaction
-    suspend fun moveVideo(playlistId: Long, fromIndex: Int, toIndex: Int, now: Instant) {
+    suspend fun moveVideoBy(playlistId: Long, videoId: String, offset: Int, now: Instant) {
         val ids = orderedVideoIds(playlistId).toMutableList()
-        if (fromIndex !in ids.indices || toIndex !in ids.indices || fromIndex == toIndex) return
+        val fromIndex = ids.indexOf(videoId)
+        val toIndex = fromIndex + offset
+        if (fromIndex < 0 || toIndex !in ids.indices || offset == 0) return
 
         ids.add(toIndex, ids.removeAt(fromIndex))
         ids.forEachIndexed { index, videoId -> setPosition(playlistId, videoId, index) }

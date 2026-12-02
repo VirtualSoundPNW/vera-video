@@ -19,10 +19,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -32,7 +36,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.veraproject.veravideo.R
 import org.veraproject.veravideo.ui.components.EmptyState
 import org.veraproject.veravideo.ui.components.VideoRow
+import kotlinx.coroutines.launch
 import org.veraproject.veravideo.util.ShareLinks
+import org.veraproject.veravideo.util.tryStartActivity
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,6 +50,9 @@ fun PlaylistDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val linkFailedMessage = stringResource(R.string.link_failed)
 
     // Read through stringResource rather than context.getString inside the
     // click lambda: LocalContext reads are not invalidated by configuration
@@ -72,7 +81,9 @@ fun PlaylistDetailScreen(
                                     putExtra(Intent.EXTRA_SUBJECT, state.name)
                                     putExtra(Intent.EXTRA_TEXT, viewModel.buildShareText())
                                 }
-                                context.startActivity(Intent.createChooser(share, sharePlaylistLabel))
+                                if (!context.tryStartActivity(Intent.createChooser(share, sharePlaylistLabel))) {
+                                    scope.launch { snackbarHostState.showSnackbar(linkFailedMessage) }
+                                }
                             },
                         ) {
                             Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.share_playlist))
@@ -81,6 +92,7 @@ fun PlaylistDetailScreen(
                 },
             )
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (state.canPlay) {
                 ExtendedFloatingActionButton(
@@ -91,11 +103,22 @@ fun PlaylistDetailScreen(
             }
         },
     ) { padding ->
-        if (state.videos.isEmpty() && !state.isLoading) {
+        if (state.isLoading) return@Scaffold
+
+        if (state.notFound) {
+            EmptyState(
+                title = stringResource(R.string.playlist_not_found_title),
+                body = stringResource(R.string.playlist_not_found_body),
+                modifier = Modifier.padding(padding),
+            )
+            return@Scaffold
+        }
+
+        if (state.videos.isEmpty()) {
             EmptyState(
                 title = state.name,
                 body = stringResource(R.string.empty_playlist_body),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.padding(padding),
             )
             return@Scaffold
         }
@@ -114,14 +137,14 @@ fun PlaylistDetailScreen(
                 itemsIndexed(state.videos, key = { _, video -> video.videoId }) { index, video ->
                     VideoRow(
                         video = video,
-                        unavailable = video.videoId in state.unavailableVideoIds,
+                        unavailable = !video.isAvailable,
                         onClick = { onPlay(video.videoId) },
                         trailingContent = {
                             ReorderControls(
                                 canMoveUp = index > 0,
                                 canMoveDown = index < state.videos.lastIndex,
-                                onMoveUp = { viewModel.moveVideo(index, index - 1) },
-                                onMoveDown = { viewModel.moveVideo(index, index + 1) },
+                                onMoveUp = { viewModel.moveVideo(video.videoId, -1) },
+                                onMoveDown = { viewModel.moveVideo(video.videoId, 1) },
                                 onRemove = { viewModel.removeVideo(video.videoId) },
                             )
                         },

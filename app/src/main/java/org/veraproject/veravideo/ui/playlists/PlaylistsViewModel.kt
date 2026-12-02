@@ -16,8 +16,9 @@ class PlaylistsViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
 ) : ViewModel() {
 
-    val playlists: StateFlow<List<Playlist>> = playlistRepository.observePlaylists()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+    /** Null until the first load, so the screen does not flash its empty state. */
+    val playlists: StateFlow<List<Playlist>?> = playlistRepository.observePlaylists()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     fun create(name: String) {
         viewModelScope.launch { playlistRepository.create(name) }

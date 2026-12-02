@@ -3,6 +3,7 @@ package org.veraproject.veravideo.data.local
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Fts4
+import androidx.room.FtsOptions
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import java.time.Instant
@@ -42,16 +43,38 @@ data class VideoEntity(
  *
  * `contentEntity` makes this an external-content FTS table: it stores no copy
  * of the data, and Room generates triggers that keep it in sync with `videos`.
- * Fields must mirror the source entity's names and types exactly.
+ * Fields must mirror the source entity's names and types exactly. Search joins
+ * back to `videos` on rowid, so the id itself is deliberately not indexed:
+ * YouTube ids are random text, and a short prefix query would match them.
+ *
+ * `unicode61` rather than the default `simple` tokenizer: `simple` folds ASCII
+ * case only and keeps every non-ASCII character verbatim, so "ros" would not
+ * find "Sigur Rós". unicode61 folds case across Unicode and, by default,
+ * removes diacritics, and its notion of a token matches [FtsQuery]'s.
  */
-@Fts4(contentEntity = VideoEntity::class)
+@Fts4(contentEntity = VideoEntity::class, tokenizer = FtsOptions.TOKENIZER_UNICODE61)
 @Entity(tableName = "videos_fts")
 data class VideoFtsEntity(
-    val videoId: String,
     val title: String,
     val description: String,
     val channelTitle: String,
     val tags: List<String>,
+)
+
+/**
+ * The columns a video list row needs. Lists select this rather than
+ * [VideoEntity] so that browsing never loads every description and tag list
+ * into memory just to draw titles and thumbnails.
+ */
+data class VideoListItem(
+    val videoId: String,
+    val title: String,
+    val channelId: String,
+    val channelTitle: String,
+    val publishedAt: Instant,
+    val durationSeconds: Int?,
+    val thumbnailUrl: String?,
+    val status: String,
 )
 
 @Entity(tableName = "saved_searches")

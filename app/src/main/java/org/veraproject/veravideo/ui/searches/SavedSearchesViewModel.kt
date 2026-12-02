@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -30,26 +31,26 @@ class SavedSearchesViewModel @Inject constructor(
 ) : ViewModel() {
 
     /**
-     * Each saved search's live match count.
+     * Each saved search's live match count, or null until the first load (so
+     * the screen does not flash its "no saved searches" state).
      *
-     * The counts are derived by running every saved search against the local
-     * catalog and recomputing when either the list or the catalog changes.
-     * That is only viable because searches are few and the catalog is local —
-     * it would be untenable against the network.
+     * Every saved search is counted against the local catalog and recounted
+     * when either the list or the catalog changes. The count is a SQL
+     * `COUNT(*)`: no rows are loaded just to measure them.
      */
-    val searches: StateFlow<List<SavedSearchWithCount>> = savedSearchRepository.observeAll()
+    val searches: StateFlow<List<SavedSearchWithCount>?> = savedSearchRepository.observeAll()
         .flatMapLatest { searches ->
             if (searches.isEmpty()) {
-                kotlinx.coroutines.flow.flowOf(emptyList())
+                flowOf(emptyList())
             } else {
                 combine(
                     searches.map { search ->
-                        catalogRepository.observeVideos(search.query).map { SavedSearchWithCount(search, it.size) }
+                        catalogRepository.observeMatchCount(search.query).map { SavedSearchWithCount(search, it) }
                     },
                 ) { it.toList() }
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     fun delete(id: Long) {
         viewModelScope.launch { savedSearchRepository.delete(id) }

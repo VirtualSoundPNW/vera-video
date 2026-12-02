@@ -66,6 +66,7 @@ import org.veraproject.veravideo.ui.components.AddToPlaylistSheet
 import org.veraproject.veravideo.ui.components.EmptyState
 import org.veraproject.veravideo.ui.components.NameDialog
 import org.veraproject.veravideo.ui.components.VideoRow
+import org.veraproject.veravideo.util.tryStartActivity
 
 /**
  * External Vera Project destinations offered in the overflow menu. Kept as data
@@ -142,7 +143,7 @@ fun BrowseScreen(
                             }
                         },
                         onOpen = { intent ->
-                            if (runCatching { context.startActivity(intent) }.isFailure) {
+                            if (!context.tryStartActivity(intent)) {
                                 scope.launch { snackbarHostState.showSnackbar(linkFailedMessage) }
                             }
                         },

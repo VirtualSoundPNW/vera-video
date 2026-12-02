@@ -36,8 +36,11 @@ fun SavedSearchesScreen(
     modifier: Modifier = Modifier,
     viewModel: SavedSearchesViewModel = hiltViewModel(),
 ) {
-    val searches by viewModel.searches.collectAsStateWithLifecycle()
+    val loaded by viewModel.searches.collectAsStateWithLifecycle()
     var pendingDelete by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    // Null until the first load: show nothing rather than the empty state.
+    val searches = loaded ?: return
 
     if (searches.isEmpty()) {
         EmptyState(
@@ -52,7 +55,7 @@ fun SavedSearchesScreen(
         items(searches, key = { it.search.id }) { item ->
             ListItem(
                 headlineContent = { Text(item.search.name) },
-                supportingContent = { Text(item.search.query.describe()) },
+                supportingContent = { Text(describe(item.search.query)) },
                 leadingContent = { Icon(Icons.Outlined.BookmarkBorder, contentDescription = null) },
                 trailingContent = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -85,12 +88,19 @@ fun SavedSearchesScreen(
 }
 
 /** Human-readable summary of what a saved search actually filters on. */
-private fun SearchQuery.describe(): String {
+@Composable
+private fun describe(query: SearchQuery): String {
     val parts = buildList {
-        if (text.isNotBlank()) add("“$text”")
-        if (channelId != null) add("one channel")
-        if (minDurationSeconds != null || maxDurationSeconds != null) add("duration filtered")
-        if (publishedAfter != null || publishedBefore != null) add("date filtered")
+        if (query.text.isNotBlank()) add(stringResource(R.string.saved_search_text, query.text))
+        if (query.channelId != null) add(stringResource(R.string.saved_search_one_channel))
+        if (query.minDurationSeconds != null || query.maxDurationSeconds != null) {
+            add(stringResource(R.string.saved_search_duration_filtered))
+        }
+        if (query.hasDateRange) add(stringResource(R.string.saved_search_date_filtered))
     }
-    return if (parts.isEmpty()) "All videos" else parts.joinToString(" · ")
+    return if (parts.isEmpty()) {
+        stringResource(R.string.saved_search_all_videos)
+    } else {
+        parts.joinToString(stringResource(R.string.saved_search_separator))
+    }
 }

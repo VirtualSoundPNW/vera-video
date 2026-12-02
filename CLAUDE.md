@@ -44,8 +44,8 @@ These combinations were arrived at by trial; changing one usually breaks another
   built-in Kotlin rejects. The pinned KSP (2.3.x) uses the supported path.
 - **Gradle 9.6+ is required.** AGP 8.x relied on a Gradle internal API removed in
   9.6, so the 8.x fallback is not available on this wrapper anyway.
-- **Robolectric is pinned to SDK 36** (`app/src/test/resources/robolectric.properties`)
-  because it has no sandbox for the app's targetSdk 37 yet.
+- **Robolectric runs SDK 37** (`app/src/test/resources/robolectric.properties`),
+  which needs the `--add-opens` JVM flags in `app/build.gradle.kts`.
 - **Robolectric + spaces in the home path**: Robolectric builds the path to its
   `android-all` jar from an undecoded URL, so a user home containing spaces
   yields a `%20` path and every test dies with "Unable to load Robolectric

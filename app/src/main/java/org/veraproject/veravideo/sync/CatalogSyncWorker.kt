@@ -26,21 +26,28 @@ class CatalogSyncWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result = when (val result = catalogRepository.sync()) {
         is SyncResult.Updated -> {
-            Log.i(TAG, "catalog synced: ${result.added} upserted, ${result.removed} removed")
+            Log.i(TAG, "catalog synced: ${result.upserted} upserted, ${result.removed} removed")
             Result.success()
         }
 
-        SyncResult.NotModified -> Result.success()
+        SyncResult.NotModified, SyncResult.Skipped -> Result.success()
 
         // Retry rather than fail: the usual cause is no connectivity, and
-        // WorkManager backs off on our behalf.
-        is SyncResult.Failed -> {
+        // WorkManager backs off on our behalf. But not forever: a failure that
+        // survives several backed-off attempts (a misconfigured URL, a backend
+        // returning 4xx) will not fix itself, so this period gives up and the
+        // next scheduled run tries again.
+        is SyncResult.Failed -> if (runAttemptCount < MAX_ATTEMPTS) {
             Log.w(TAG, "catalog sync failed, will retry", result.cause)
             Result.retry()
+        } else {
+            Log.w(TAG, "catalog sync failed $MAX_ATTEMPTS times, waiting for the next period", result.cause)
+            Result.failure()
         }
     }
 
     companion object {
         const val TAG = "CatalogSyncWorker"
+        private const val MAX_ATTEMPTS = 5
     }
 }

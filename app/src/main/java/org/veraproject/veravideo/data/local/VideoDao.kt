@@ -20,12 +20,6 @@ interface VideoDao {
     @Query("SELECT * FROM videos WHERE videoId = :videoId")
     fun observeVideo(videoId: String): Flow<VideoEntity?>
 
-    @Query("SELECT * FROM videos WHERE videoId IN (:videoIds)")
-    suspend fun getByIds(videoIds: List<String>): List<VideoEntity>
-
-    @Query("SELECT COUNT(*) FROM videos WHERE status = '${VideoStatus.ACTIVE}'")
-    fun observeActiveCount(): Flow<Int>
-
     /** Distinct channels present in the catalog, for the channel filter. */
     @Query(
         """
@@ -44,8 +38,13 @@ interface VideoDao {
     @Query("UPDATE videos SET status = :status WHERE videoId IN (:videoIds)")
     suspend fun updateStatus(videoIds: List<String>, status: String)
 
-    @Query("DELETE FROM videos")
-    suspend fun clear()
+    /**
+     * Drops cached videos that no playlist points at. Referenced rows stay, so
+     * clearing the cache can never orphan a playlist entry; the next full sync
+     * reconciles their status.
+     */
+    @Query("DELETE FROM videos WHERE videoId NOT IN (SELECT videoId FROM playlist_items)")
+    suspend fun clearUnreferenced()
 
     /**
      * Search is a raw query because the filters and sort are chosen at runtime;
@@ -53,25 +52,60 @@ interface VideoDao {
      * [observedEntities] keeps the Flow reactive to writes on both tables.
      */
     @RawQuery(observedEntities = [VideoEntity::class, VideoFtsEntity::class])
-    fun searchRaw(query: SupportSQLiteQuery): Flow<List<VideoEntity>>
+    fun searchRaw(query: SupportSQLiteQuery): Flow<List<VideoListItem>>
 
-    fun search(query: SearchQuery): Flow<List<VideoEntity>> = searchRaw(buildSearchQuery(query))
+    @RawQuery(observedEntities = [VideoEntity::class, VideoFtsEntity::class])
+    fun countRaw(query: SupportSQLiteQuery): Flow<Int>
 
+    fun search(query: SearchQuery): Flow<List<VideoListItem>> = searchRaw(buildSearchQuery(query))
+
+    /** How many videos [query] matches, without loading them. */
+    fun count(query: SearchQuery): Flow<Int> = countRaw(buildSearchQuery(query, countOnly = true))
+
+    /**
+     * Writes one catalog response and returns how many videos it retired.
+     *
+     * One transaction, so a crash cannot leave rows upserted but stale ones
+     * still active, and observers re-query once rather than once per step.
+     *
+     * A full response lists only what is currently active, so anything active
+     * locally but absent from it is gone. Reconciling this way, rather than
+     * wiping the table, keeps rows that playlists point at. Deltas carry their
+     * own 'removed' rows, so they need no reconciliation.
+     */
     @Transaction
-    suspend fun replaceAll(videos: List<VideoEntity>) {
-        clear()
+    suspend fun applyCatalog(videos: List<VideoEntity>, isDelta: Boolean): Int {
         upsertAll(videos)
+        if (isDelta) return videos.count { it.status == VideoStatus.REMOVED }
+
+        val returned = videos.mapTo(HashSet()) { it.videoId }
+        val stale = activeVideoIds().filterNot { it in returned }
+        stale.chunked(SQLITE_VARIABLE_CHUNK).forEach { chunk ->
+            updateStatus(chunk, VideoStatus.REMOVED)
+        }
+        return stale.size
     }
 
     companion object {
+        /**
+         * SQLite caps host parameters per statement (999 on many Android
+         * versions), so `IN (...)` lists are chunked well below it.
+         */
+        const val SQLITE_VARIABLE_CHUNK = 500
+
+        /** The [VideoListItem] projection, so lists never load descriptions or tags. */
+        private const val LIST_COLUMNS =
+            "videoId, title, channelId, channelTitle, publishedAt, durationSeconds, thumbnailUrl, status"
+
         /**
          * Builds the search SQL. Values are always bound, never interpolated.
          *
          * The FTS table is joined only when there is search text: an
          * external-content FTS table cannot be scanned without a MATCH, and
-         * browsing with no query must still list everything.
+         * browsing with no query must still list everything. The join is on
+         * rowid, which the FTS table shares with `videos`.
          */
-        internal fun buildSearchQuery(query: SearchQuery): SimpleSQLiteQuery {
+        internal fun buildSearchQuery(query: SearchQuery, countOnly: Boolean = false): SimpleSQLiteQuery {
             val args = mutableListOf<Any>()
             val where = mutableListOf<String>()
 
@@ -79,7 +113,7 @@ interface VideoDao {
             args += VideoStatus.ACTIVE
 
             FtsQuery.sanitize(query.text)?.let { match ->
-                where += "videoId IN (SELECT videoId FROM videos_fts WHERE videos_fts MATCH ?)"
+                where += "rowid IN (SELECT rowid FROM videos_fts WHERE videos_fts MATCH ?)"
                 args += match
             }
 
@@ -104,7 +138,14 @@ interface VideoDao {
                 args += it.toEpochMilli()
             }
 
-            // Sort is a fixed expression chosen by enum, never user input.
+            val whereSql = where.joinToString(" AND ")
+            if (countOnly) {
+                return SimpleSQLiteQuery("SELECT COUNT(*) FROM videos WHERE $whereSql", args.toTypedArray())
+            }
+
+            // Sort is a fixed expression chosen by enum, never user input. The
+            // videoId tiebreaker keeps rows with equal keys (many videos have
+            // no duration) from swapping places between emissions.
             val orderBy = when (query.sortOrder) {
                 SortOrder.NEWEST -> "publishedAt DESC"
                 SortOrder.OLDEST -> "publishedAt ASC"
@@ -112,7 +153,7 @@ interface VideoDao {
                 SortOrder.TITLE -> "title COLLATE NOCASE ASC"
             }
 
-            val sql = "SELECT * FROM videos WHERE ${where.joinToString(" AND ")} ORDER BY $orderBy"
+            val sql = "SELECT $LIST_COLUMNS FROM videos WHERE $whereSql ORDER BY $orderBy, videoId ASC"
             return SimpleSQLiteQuery(sql, args.toTypedArray())
         }
     }

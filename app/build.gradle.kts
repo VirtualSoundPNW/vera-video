@@ -24,8 +24,6 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 3
         versionName = "0.1.2"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures {
@@ -145,6 +143,8 @@ val spaceFreeUserHome: Provider<String> = run {
  * Robolectric repo) to expose the JDK internals its sandbox depends on.
  */
 tasks.withType<Test>().configureEach {
+    // MigrationTest reads the exported schemas from disk.
+    inputs.dir("schemas").withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("user.home", spaceFreeUserHome.get())
     jvmArgs(
         "--add-opens=java.base/java.lang=ALL-UNNAMED",
@@ -160,15 +160,18 @@ tasks.withType<Test>().configureEach {
 }
 
 /**
- * AGP's Unified Test Platform (used only when running instrumented tests, e.g.
- * `connectedDebugAndroidTest`) pulls in Netty 4.1.110.Final transitively via
- * gRPC. That version is affected by several advisories fixed in later 4.1.x
- * releases (CORS Vary-header cache poisoning, Bzip2/Lz4 decoder resource
- * exhaustion, zip-bomb DoS). `netty-codec-http` and `netty-codec` are
- * separate Maven coordinates, so Gradle resolves each independently and
- * forcing one does not bump the other. Netty keeps the 4.1.x line binary
- * compatible, so force the patched version everywhere both show up rather
- * than waiting on AGP to bump its own pin.
+ * AGP's Unified Test Platform configurations pull in Netty 4.1.110.Final
+ * transitively via gRPC. That version is affected by several advisories
+ * (CORS Vary-header cache poisoning, Bzip2/Lz4 decoder resource exhaustion,
+ * zip-bomb DoS). `netty-codec-http` and `netty-codec` are separate Maven
+ * coordinates, so Gradle resolves each independently and forcing one does not
+ * bump the other; both are forced here rather than waiting on AGP to bump its
+ * own pin.
+ *
+ * Note the forced version is on the 4.2 line, not a later 4.1.x: this is a
+ * minor-version jump, not a drop-in patch. It is only exercised by
+ * instrumented-test tooling (this project has no androidTest sources), which
+ * is why the jump has not mattered; revisit it if instrumented tests are added.
  */
 configurations.all {
     resolutionStrategy.force(
@@ -223,7 +226,6 @@ dependencies {
     implementation(libs.retrofit.serialization)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
-    debugImplementation(libs.okhttp.logging)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
@@ -232,19 +234,9 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.truth)
-    testImplementation(libs.turbine)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.room.testing)
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.okhttp.mockwebserver)
-
-    androidTestImplementation(platform(libs.compose.bom))
-    androidTestImplementation(libs.androidx.test.ext.junit)
-    androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.espresso.core)
-    androidTestImplementation(libs.compose.ui.test.junit4)
-    androidTestImplementation(libs.truth)
-    androidTestImplementation(libs.androidx.work.testing)
-    debugImplementation(libs.compose.ui.test.manifest)
 }

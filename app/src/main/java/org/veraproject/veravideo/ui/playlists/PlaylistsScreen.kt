@@ -53,7 +53,8 @@ fun PlaylistsScreen(
     modifier: Modifier = Modifier,
     viewModel: PlaylistsViewModel = hiltViewModel(),
 ) {
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val loaded by viewModel.playlists.collectAsStateWithLifecycle()
+    val playlists = loaded.orEmpty()
 
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var renaming by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -67,6 +68,8 @@ fun PlaylistsScreen(
             }
         },
     ) { padding ->
+        if (loaded == null) return@Scaffold
+
         if (playlists.isEmpty()) {
             EmptyState(
                 title = stringResource(R.string.empty_playlists_title),

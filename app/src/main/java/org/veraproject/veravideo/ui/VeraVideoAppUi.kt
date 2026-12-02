@@ -1,5 +1,6 @@
 package org.veraproject.veravideo.ui
 
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
@@ -58,9 +59,13 @@ fun VeraVideoAppUi(navController: NavHostController = rememberNavController()) {
         NavHost(
             navController = navController,
             startDestination = Routes.BROWSE,
+            // Consume what the outer Scaffold already padded for (bottom bar,
+            // system bars), or every screen's own Scaffold pads for the same
+            // insets again and leaves a gap above the navigation bar.
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .consumeWindowInsets(padding),
         ) {
             composable(
                 route = Routes.BROWSE,

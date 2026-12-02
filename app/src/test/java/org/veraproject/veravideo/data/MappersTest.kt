@@ -2,6 +2,7 @@ package org.veraproject.veravideo.data
 
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
+import org.veraproject.veravideo.data.local.VideoStatus
 import org.veraproject.veravideo.data.remote.CatalogVideoDto
 import org.veraproject.veravideo.domain.SavedSearch
 import org.veraproject.veravideo.domain.SearchQuery
@@ -68,6 +69,14 @@ class MappersTest {
     @Test
     fun `a video with an unparseable updated date is dropped`() {
         assertThat(dto(updatedAt = "").toEntity()).isNull()
+    }
+
+    @Test
+    fun `a removed video maps to an unavailable domain video`() {
+        val entity = dto().toEntity()!!
+
+        assertThat(entity.toDomain().isAvailable).isTrue()
+        assertThat(entity.copy(status = VideoStatus.REMOVED).toDomain().isAvailable).isFalse()
     }
 
     private fun dto(

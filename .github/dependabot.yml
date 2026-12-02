@@ -16,3 +16,14 @@ updates:
       gradle-dependencies:
         patterns:
           - "*"
+
+  # Workflows pin actions to commit SHAs (the release job holds signing
+  # secrets), so Dependabot is what keeps those pins current.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

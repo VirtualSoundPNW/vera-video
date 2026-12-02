@@ -2,6 +2,7 @@ package org.veraproject.veravideo.data
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.veraproject.veravideo.data.local.PlaylistDao
 import org.veraproject.veravideo.data.local.PlaylistEntity
@@ -18,21 +19,20 @@ class PlaylistRepository @Inject constructor(
 ) {
 
     fun observePlaylists(): Flow<List<Playlist>> =
-        playlistDao.observePlaylists().map { summaries -> summaries.map { it.toDomain() } }
+        playlistDao.observePlaylists()
+            .distinctUntilChanged()
+            .map { summaries -> summaries.map { it.toDomain() } }
 
+    /** The playlist's videos in order, unavailable ones included and flagged. */
     fun observePlaylistVideos(playlistId: Long): Flow<List<Video>> =
-        playlistDao.observePlaylistVideos(playlistId).map { entities -> entities.map { it.toDomain() } }
-
-    /** Which of the videos in this playlist are still playable. */
-    fun observeUnavailableVideoIds(playlistId: Long): Flow<Set<String>> =
-        playlistDao.observePlaylistVideos(playlistId).map { entities ->
-            entities.filterNot { it.isAvailable }.mapTo(mutableSetOf()) { it.videoId }
-        }
+        playlistDao.observePlaylistVideos(playlistId)
+            .distinctUntilChanged()
+            .map { items -> items.map { it.toDomain() } }
 
     fun observePlaylistWithVideos(playlistId: Long): Flow<PlaylistWithVideos?> =
         combine(
             playlistDao.observePlaylist(playlistId),
-            playlistDao.observePlaylistVideos(playlistId),
+            observePlaylistVideos(playlistId),
         ) { entity, videos ->
             entity?.let {
                 PlaylistWithVideos(
@@ -44,13 +44,10 @@ class PlaylistRepository @Inject constructor(
                         videoCount = videos.size,
                         thumbnailUrl = videos.firstOrNull()?.thumbnailUrl,
                     ),
-                    videos = videos.map { video -> video.toDomain() },
+                    videos = videos,
                 )
             }
         }
-
-    fun observePlaylistIdsContaining(videoId: String): Flow<Set<Long>> =
-        playlistDao.observePlaylistIdsContaining(videoId).map { it.toSet() }
 
     suspend fun create(name: String): Long {
         val now = Instant.now()
@@ -68,6 +65,7 @@ class PlaylistRepository @Inject constructor(
     suspend fun removeVideo(playlistId: Long, videoId: String) =
         playlistDao.removeVideo(playlistId, videoId, Instant.now())
 
-    suspend fun moveVideo(playlistId: Long, fromIndex: Int, toIndex: Int) =
-        playlistDao.moveVideo(playlistId, fromIndex, toIndex, Instant.now())
+    /** Moves [videoId] by [offset] places from where it currently is (negative is up). */
+    suspend fun moveVideo(playlistId: Long, videoId: String, offset: Int) =
+        playlistDao.moveVideoBy(playlistId, videoId, offset, Instant.now())
 }
