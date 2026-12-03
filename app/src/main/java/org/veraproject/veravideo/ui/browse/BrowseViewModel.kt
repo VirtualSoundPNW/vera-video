@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -40,7 +41,23 @@ data class BrowseUiState(
     val channels: List<ChannelSummary> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val isSyncing: Boolean = false,
+    /** A one-off signal for the snackbar; cleared once shown. */
     val syncFailed: Boolean = false,
+    /** When the catalog was last confirmed current; null if never. */
+    val lastSyncedAt: Instant? = null,
+    /**
+     * The latest refresh from this screen failed. Unlike [syncFailed] it stays
+     * set until a refresh succeeds, so the status line can keep saying so.
+     */
+    val lastSyncFailed: Boolean = false,
+)
+
+/** The sync half of [BrowseUiState], combined separately to stay within combine's arity. */
+private data class SyncStatus(
+    val isSyncing: Boolean,
+    val syncFailed: Boolean,
+    val lastSyncedAt: Instant?,
+    val lastSyncFailed: Boolean,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -71,6 +88,7 @@ class BrowseViewModel @Inject constructor(
 
     private val isSyncing = MutableStateFlow(false)
     private val syncFailed = MutableStateFlow(false)
+    private val lastSyncFailed = MutableStateFlow(false)
 
     /**
      * Typing debounces; changing a filter or sort does not. Re-running the
@@ -106,14 +124,16 @@ class BrowseViewModel @Inject constructor(
         query,
         catalogRepository.observeChannels(),
         playlistRepository.observePlaylists(),
-        combine(isSyncing, syncFailed) { syncing, failed -> syncing to failed },
-    ) { query, channels, playlists, (syncing, failed) ->
+        combine(isSyncing, syncFailed, catalogRepository.lastSyncedAt, lastSyncFailed, ::SyncStatus),
+    ) { query, channels, playlists, sync ->
         BrowseUiState(
             query = query,
             channels = channels,
             playlists = playlists,
-            isSyncing = syncing,
-            syncFailed = failed,
+            isSyncing = sync.isSyncing,
+            syncFailed = sync.syncFailed,
+            lastSyncedAt = sync.lastSyncedAt,
+            lastSyncFailed = sync.lastSyncFailed,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), BrowseUiState())
 
@@ -129,7 +149,7 @@ class BrowseViewModel @Inject constructor(
         // Refresh on open so a returning user sees new videos without pulling,
         // but not on every visit: a new Browse instance is created each time a
         // saved search is opened, and the catalog changes a few times a day.
-        sync { catalogRepository.syncIfStale(AUTO_REFRESH_MAX_AGE) }
+        sync(userInitiated = false) { catalogRepository.syncIfStale(AUTO_REFRESH_MAX_AGE) }
     }
 
     fun onQueryTextChange(text: String) = updateQuery { it.copy(text = text) }
@@ -151,13 +171,21 @@ class BrowseViewModel @Inject constructor(
     fun clearFilters() = updateQuery { SearchQuery(text = it.text) }
 
     /** A user-initiated refresh (pull, or the empty state's button): always hits the network. */
-    fun refresh() = sync { catalogRepository.sync() }
+    fun refresh() = sync(userInitiated = true) { catalogRepository.sync() }
 
-    private fun sync(block: suspend () -> SyncResult) {
+    /**
+     * Runs a sync and reports how it went. A failed automatic refresh gets no
+     * snackbar once the status line can say so: otherwise every launch without
+     * a connection would announce it. The user's own refresh always gets one,
+     * since they are waiting for an answer.
+     */
+    private fun sync(userInitiated: Boolean, block: suspend () -> SyncResult) {
         viewModelScope.launch {
             isSyncing.value = true
             try {
-                syncFailed.value = block() is SyncResult.Failed
+                val failed = block() is SyncResult.Failed
+                lastSyncFailed.value = failed
+                syncFailed.value = failed && (userInitiated || catalogRepository.lastSyncedAt.first() == null)
             } finally {
                 isSyncing.value = false
             }

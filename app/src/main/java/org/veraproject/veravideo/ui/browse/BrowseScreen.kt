@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,15 +54,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.veraproject.veravideo.R
 import org.veraproject.veravideo.domain.Video
@@ -69,7 +75,10 @@ import org.veraproject.veravideo.ui.components.AddToPlaylistSheet
 import org.veraproject.veravideo.ui.components.EmptyState
 import org.veraproject.veravideo.ui.components.NameDialog
 import org.veraproject.veravideo.ui.components.VideoRow
+import org.veraproject.veravideo.util.SyncAge
+import org.veraproject.veravideo.util.formatDate
 import org.veraproject.veravideo.util.tryStartActivity
+import java.time.Instant
 
 /**
  * External Vera Project destinations offered in the overflow menu. Kept as data
@@ -178,6 +187,8 @@ fun BrowseScreen(
                 onEditDateRange = { showDateRangeSheet = true },
                 onClearFilters = viewModel::clearFilters,
             )
+
+            SyncStatusLine(lastSyncedAt = state.lastSyncedAt, failed = state.lastSyncFailed)
 
             PullToRefreshBox(
                 isRefreshing = state.isSyncing,
@@ -354,6 +365,51 @@ private fun VideoList(
         }
     }
 }
+
+/**
+ * "Updated 3 hours ago" under the filters, so a stale catalog is visible
+ * without pulling to refresh, and a failed refresh stays visible after its
+ * snackbar is gone. Hidden until the first successful sync; before that the
+ * empty state speaks for itself.
+ *
+ * The age is re-read every minute while the screen is visible, and at once on
+ * returning to it, so it does not show "just now" after hours in the background.
+ */
+@Composable
+private fun SyncStatusLine(lastSyncedAt: Instant?, failed: Boolean) {
+    if (lastSyncedAt == null) return
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val now by produceState(initialValue = Instant.now(), lastSyncedAt, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = Instant.now()
+                delay(SYNC_AGE_TICK_MS)
+            }
+        }
+    }
+
+    val age = describe(SyncAge.between(lastSyncedAt, now))
+    Text(
+        text = stringResource(if (failed) R.string.sync_status_failed else R.string.sync_status_updated, age),
+        style = MaterialTheme.typography.labelMedium,
+        color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun describe(age: SyncAge): String = when (age) {
+    SyncAge.JustNow -> stringResource(R.string.sync_age_just_now)
+    is SyncAge.Minutes -> pluralStringResource(R.plurals.sync_age_minutes, age.count, age.count)
+    is SyncAge.Hours -> pluralStringResource(R.plurals.sync_age_hours, age.count, age.count)
+    is SyncAge.Days -> pluralStringResource(R.plurals.sync_age_days, age.count, age.count)
+    is SyncAge.OnDate -> stringResource(R.string.sync_age_on_date, formatDate(age.at))
+}
+
+private const val SYNC_AGE_TICK_MS = 60_000L
 
 @Composable
 private fun LoadingIndicator() {

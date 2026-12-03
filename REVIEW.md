@@ -33,9 +33,10 @@ Partially addressed:
   catalog still shares a database file with user data (see "Split the
   databases").
 
+Done from Ideas: Paging 3, and the "last synced" indicator.
+
 Still open from Ideas: split databases, type-safe Navigation,
-thumbnail size (a backend question), a "last synced" indicator, and
-drag-to-reorder.
+thumbnail size (a backend question), and drag-to-reorder.
 
 ---
 
@@ -541,7 +542,9 @@ Missing:
 - **Thumbnail size.** Confirm the backend sends `mqdefault` (320×180) rather
   than `hqdefault` or `maxresdefault` URLs. Rows render at 148 dp wide, and
   Coil downsamples on decode, but not on download.
-- **"Last synced" UI.** `SyncPrefs.lastSyncedAt` is already stored. Showing it
+- **"Last synced" UI.** *(Done: Browse shows "Updated 3 hours ago" under
+  the filters, or "Couldn't update" after a failure, and an automatic refresh
+  that fails no longer raises a snackbar.)* `SyncPrefs.lastSyncedAt` is already stored. Showing it
   (for example "Updated 3 h ago" in the Browse empty or error state) would
   make a failed sync less mysterious than a transient snackbar, which
   currently appears on every offline launch.

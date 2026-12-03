@@ -408,4 +408,27 @@ class CatalogRepositoryTest {
     private companion object {
         val EPOCH: Instant = Instant.EPOCH
     }
+
+    // The Browse status line reads this, so it must move on success (a 304
+    // included) and stay put when a sync fails.
+    @Test
+    fun `the last sync time advances on success and not on failure`() = runTest {
+        assertThat(repository.lastSyncedAt.first()).isNull()
+
+        enqueue(catalogJson(videoJson("a")), etag = "\"v1\"")
+        repository.sync()
+        val first = repository.lastSyncedAt.first()
+        assertThat(first).isNotNull()
+
+        enqueue("", code = 500)
+        repository.sync()
+        assertThat(repository.lastSyncedAt.first()).isEqualTo(first)
+
+        // Backdate it, so the 304 visibly moves it forward.
+        val longAgo = Instant.parse("2026-01-01T00:00:00Z")
+        dataStore.edit { it[SyncPrefs.KEY_LAST_SYNCED_AT] = longAgo.toEpochMilli() }
+        enqueue("", code = 304)
+        repository.sync()
+        assertThat(repository.lastSyncedAt.first()).isGreaterThan(longAgo)
+    }
 }

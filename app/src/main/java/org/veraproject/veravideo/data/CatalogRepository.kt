@@ -77,6 +77,9 @@ class CatalogRepository @Inject constructor(
 
     fun observeChannels(): Flow<List<ChannelSummary>> = videoDao.observeChannels().distinctUntilChanged()
 
+    /** When the catalog was last confirmed current; null if it never has been. */
+    val lastSyncedAt: Flow<Instant?> get() = syncPrefs.lastSyncedAt
+
     /**
      * Pull changes from the backend.
      *

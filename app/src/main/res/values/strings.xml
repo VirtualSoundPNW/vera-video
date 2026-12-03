@@ -63,6 +63,12 @@
     <string name="playlist_not_found_body">It may have been deleted.</string>
     <string name="sync_failed">Couldn\'t reach the catalog. Showing saved videos.</string>
 
+    <!-- Sync status line. %1$s is an age: "just now", "3 hours ago" or "on May 1, 2026". -->
+    <string name="sync_status_updated">Updated %1$s</string>
+    <string name="sync_status_failed">Couldn\'t update. Last updated %1$s.</string>
+    <string name="sync_age_just_now">just now</string>
+    <string name="sync_age_on_date">on %1$s</string>
+
     <!-- Playlists -->
     <string name="new_playlist">New playlist</string>
     <string name="playlist_name">Playlist name</string>
