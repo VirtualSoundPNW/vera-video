@@ -21,6 +21,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.veraproject.veravideo.data.remote.CatalogResponseDto
 import retrofit2.Response
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 
 /**
@@ -28,9 +29,13 @@ import java.time.Instant
  *
  * The network stub always answers 304 Not Modified, so a sync triggered by a
  * ViewModel leaves the seeded catalog exactly as the test wrote it. (An empty
- * *full* catalog would correctly retire every seeded video.)
+ * *full* catalog would correctly retire every seeded video.) Set
+ * [networkDown] to make it fail like a dropped connection instead.
  */
 class TestGraph {
+    @Volatile
+    var networkDown = false
+
     val database: VeraDatabase = Room.inMemoryDatabaseBuilder(
         ApplicationProvider.getApplicationContext(),
         VeraDatabase::class.java,
@@ -43,8 +48,9 @@ class TestGraph {
     private val dataStoreScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private val api = object : CatalogApi {
-        override suspend fun getCatalog(since: String?, ifNoneMatch: String?): Response<CatalogResponseDto> =
-            Response.error(
+        override suspend fun getCatalog(since: String?, ifNoneMatch: String?): Response<CatalogResponseDto> {
+            if (networkDown) throw IOException("network down")
+            return Response.error(
                 "".toResponseBody(),
                 okhttp3.Response.Builder()
                     .request(Request.Builder().url("http://localhost/catalog").build())
@@ -53,13 +59,12 @@ class TestGraph {
                     .message("Not Modified")
                     .build(),
             )
+        }
     }
 
-    val catalogRepository = CatalogRepository(
-        api,
-        database.videoDao(),
-        SyncPrefs(PreferenceDataStoreFactory.create(scope = dataStoreScope) { dataStoreFile }),
-    )
+    val syncPrefs = SyncPrefs(PreferenceDataStoreFactory.create(scope = dataStoreScope) { dataStoreFile })
+
+    val catalogRepository = CatalogRepository(api, database.videoDao(), syncPrefs)
     val playlistRepository = PlaylistRepository(database.playlistDao())
     val savedSearchRepository = SavedSearchRepository(database.savedSearchDao())
 

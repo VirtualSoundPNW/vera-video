@@ -3,9 +3,15 @@ package org.veraproject.veravideo.data.prefs
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.io.IOException
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,6 +36,18 @@ data class SyncState(
 class SyncPrefs @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) {
+    /**
+     * When the catalog was last confirmed current (a 304 counts), for showing
+     * the user how fresh it is. Null before the first successful sync.
+     *
+     * An unreadable file reads as "never synced" rather than crashing the
+     * screen that shows it; the next sync rewrites it.
+     */
+    val lastSyncedAt: Flow<Instant?> = dataStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { prefs -> prefs[KEY_LAST_SYNCED_AT]?.let(Instant::ofEpochMilli) }
+        .distinctUntilChanged()
+
     suspend fun current(): SyncState = dataStore.data.first().let { prefs ->
         SyncState(
             cursor = prefs[KEY_CURSOR],

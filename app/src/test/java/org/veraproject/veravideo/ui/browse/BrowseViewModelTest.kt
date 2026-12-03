@@ -5,7 +5,6 @@ import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import androidx.paging.testing.asSnapshot
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -21,6 +20,8 @@ import org.veraproject.veravideo.domain.SortOrder
 import org.veraproject.veravideo.testing.TestGraph
 import org.veraproject.veravideo.testing.TestGraph.Companion.video
 import org.veraproject.veravideo.ui.navigation.Routes
+import java.time.Duration
+import java.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -50,8 +51,12 @@ class BrowseViewModelTest {
     /** The ids the list would show, once its first page has loaded. */
     private suspend fun BrowseViewModel.shownIds() = videos.asSnapshot().map { it.videoId }
 
-    /** The first query the screen state reports beyond the placeholder initial value. */
-    private suspend fun BrowseViewModel.reportedQuery() = uiState.drop(1).first().query
+    /**
+     * The query the screen state reports once it is past the placeholder
+     * initial value. Waits for a state other than the default rather than for
+     * "the next emission", which can arrive before a collector subscribes.
+     */
+    private suspend fun BrowseViewModel.reportedQuery() = uiState.first { it != BrowseUiState() }.query
 
     // Opened from a saved search, the first results shown must already be
     // that search's, not a flash of the whole catalog while it loads.
@@ -85,5 +90,63 @@ class BrowseViewModelTest {
         assertThat(restored).isEqualTo(
             SearchQuery(text = "live", channelId = "UCvera", sortOrder = SortOrder.OLDEST),
         )
+    }
+
+    // Opening Browse refreshes the catalog; the status line then has a time to
+    // show. The stub answers 304, which still confirms the copy is current.
+    @Test
+    fun `reports when the catalog was last confirmed current`() = runTest {
+        val vm = viewModel()
+
+        val state = vm.uiState.first { it.lastSyncedAt != null && !it.isSyncing }
+
+        assertThat(state.lastSyncFailed).isFalse()
+    }
+
+    // The snackbar flag is cleared once shown, but the status line must keep
+    // saying the refresh failed until one succeeds.
+    @Test
+    fun `a failed refresh stays reported until one succeeds`() = runTest {
+        graph.networkDown = true
+        val vm = viewModel()
+        vm.uiState.first { it.syncFailed }
+        vm.dismissSyncError()
+
+        val afterDismiss = vm.uiState.first { !it.syncFailed }
+        assertThat(afterDismiss.lastSyncFailed).isTrue()
+        assertThat(afterDismiss.lastSyncedAt).isNull()
+
+        graph.networkDown = false
+        vm.refresh()
+
+        val recovered = vm.uiState.first { it.lastSyncedAt != null && !it.isSyncing }
+        assertThat(recovered.lastSyncFailed).isFalse()
+    }
+
+    // Offline launches are common; once the status line can show the failure,
+    // a snackbar on every one would be noise.
+    @Test
+    fun `a failed automatic refresh is shown in the status line, not a snackbar`() = runTest {
+        graph.syncPrefs.recordSync(cursor = null, etag = null, at = Instant.now().minus(Duration.ofHours(3)), full = true)
+        graph.networkDown = true
+
+        val state = viewModel().uiState.first { it.lastSyncFailed }
+
+        assertThat(state.syncFailed).isFalse()
+        assertThat(state.lastSyncedAt).isNotNull()
+    }
+
+    // The user pulled to refresh and is waiting for an answer, so a failure
+    // gets the snackbar even though the status line also shows it.
+    @Test
+    fun `a failed refresh the user asked for gets a snackbar`() = runTest {
+        graph.syncPrefs.recordSync(cursor = null, etag = null, at = Instant.now(), full = true)
+        graph.networkDown = true
+        val vm = viewModel()
+        vm.uiState.first { it.lastSyncedAt != null && !it.isSyncing }
+
+        vm.refresh()
+
+        assertThat(vm.uiState.first { it.syncFailed }.lastSyncFailed).isTrue()
     }
 }
