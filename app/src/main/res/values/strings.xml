@@ -109,8 +109,12 @@
     <string name="video_not_found_title">Video not found</string>
     <string name="video_not_found_body">It isn\'t in the catalog. Try refreshing from the Browse tab.</string>
 
+    <!-- Channel and publish date under a video title, e.g. "KEXP · May 1, 2026". -->
+    <string name="video_byline">%1$s · %2$s</string>
+    <!-- Place in a playlist queue, e.g. "3 / 12". -->
+    <string name="queue_position">%1$d / %2$d</string>
+
     <!-- Content descriptions -->
-    <string name="thumbnail_of">Thumbnail for %1$s</string>
     <string name="more_options">More options</string>
     <string name="back">Back</string>
 </resources>

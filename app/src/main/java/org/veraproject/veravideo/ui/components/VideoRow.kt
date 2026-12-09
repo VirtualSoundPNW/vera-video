@@ -80,7 +80,7 @@ fun VideoRow(
                 text = if (unavailable) {
                     stringResource(R.string.video_unavailable)
                 } else {
-                    "${video.channelTitle} · ${formatDate(video.publishedAt)}"
+                    stringResource(R.string.video_byline, video.channelTitle, formatDate(video.publishedAt))
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = if (unavailable) {
@@ -122,7 +122,9 @@ private fun Thumbnail(
         val scrim = MaterialTheme.colorScheme.scrim.copy(alpha = DIMMED_SCRIM_ALPHA)
         AsyncImage(
             model = video.thumbnailUrl,
-            contentDescription = stringResource(R.string.thumbnail_of, video.title),
+            // Decorative: the title is right beside it, and describing the
+            // image as the title made TalkBack read the title twice.
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
