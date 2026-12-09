@@ -1,6 +1,5 @@
 package org.veraproject.veravideo.testing
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
@@ -62,7 +61,7 @@ class TestGraph {
         }
     }
 
-    val syncPrefs = SyncPrefs(PreferenceDataStoreFactory.create(scope = dataStoreScope) { dataStoreFile })
+    val syncPrefs = SyncPrefs(SyncPrefs.createDataStore(dataStoreScope) { dataStoreFile })
 
     val catalogRepository = CatalogRepository(api, database.videoDao(), syncPrefs)
     val playlistRepository = PlaylistRepository(database.playlistDao())
