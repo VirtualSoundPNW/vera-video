@@ -38,7 +38,7 @@ Done from Ideas: Paging 3, and the "last synced" indicator.
 Still open from Ideas: split databases, type-safe Navigation,
 thumbnail size (a backend question), and drag-to-reorder.
 
-A second pass on 2026-12-08 added findings #28–#42; see
+A second pass on 2026-12-08 added findings #28–#44; see
 [Second pass](#second-pass-2026-12-08) at the end.
 
 ---
@@ -587,6 +587,8 @@ cache.
 | 40 | Low | Build | Superseded converter artifact; R8 rules that duplicate library rules |
 | 41 | Low | Dead code | Production APIs used only by tests; a required DTO field nothing reads |
 | 42 | Low | Backup | (#12, still open) The catalog counts against the 25 MB backup quota |
+| 43 | Medium | Sync | Paged deltas (`hasMore`) are ignored, so a large backend change takes one page per sync |
+| 44 | Low | Sync | The backend's ETag includes `since`, so after the first sync the app never gets a 304 (backend) |
 
 ### 28. The date-range filter is a day off west of UTC
 
@@ -618,13 +620,15 @@ unavailable. `lastFullSyncAt` is still recorded, so the next full sync is 7
 days away, and deltas do not repair it because those videos did not change
 on the backend.
 
-`CatalogResponseDto.count` is parsed but never read.
+`CatalogResponseDto.count` is parsed but never read. It cannot detect
+truncation, though: the backend sets it to `videos.length`. A body cut off
+in transit already fails JSON parsing.
 
 Fix:
 
-- Treat `count != videos.size` as a failed sync.
-- Refuse a full response that would retire more than half of a non-trivial
-  local catalog. Report it as failed and record nothing.
+- Refuse a full response that is empty while the local catalog has active
+  videos. Report it as failed and record nothing. (A "retires more than half"
+  rule would lock the app out for good if the backend really shrank.)
 - Build the "still present" set from every id in the response, not only
   those that parsed. Today a video dropped for a malformed timestamp in a
   full sync is retired locally although the server listed it (the remaining
@@ -647,14 +651,13 @@ bookkeeping only means the next sync is a full one, which is safe.
 INSERT per row and, for a row that exists, catches the constraint exception
 and runs an UPDATE. For a full sync of N videos that is N exceptions and N
 UPDATEs, and every UPDATE fires the FTS triggers, which delete and reinsert
-the title, description and tags. FTS4 does not merge segments by default, so
-the index also fragments over repeated full syncs.
+the title, description and tags.
 
 Fix: in `applyCatalog`, read `(videoId, updatedAt, status)` for the catalog
-and upsert only rows that are new or whose `updatedAt` or `status` differ.
-The backend already advances `updatedAt` only on real changes. After a full
-sync that wrote anything, run `INSERT INTO videos_fts(videos_fts)
-VALUES('optimize')`.
+and, for a full response, upsert only rows that are new or whose `updatedAt`
+or `status` differ. The backend already advances `updatedAt` only on real
+changes. (FTS4 merges its segments on its own as they accumulate, so an
+explicit `optimize` is not needed once unchanged rows are skipped.)
 
 ### 32. Overlapping Browse syncs
 
@@ -748,6 +751,29 @@ The catalog shares `vera-video.db` with playlists and saved searches, so it
 is backed up with them. As the catalog grows toward the 25 MB Auto Backup
 quota, backups stop, and the user's playlists stop being backed up too. See
 "Split the databases" in Ideas.
+
+### 43. Paged deltas are ignored
+
+The backend (`vera-video-backend` `src/db.ts` `catalogSince`) pages deltas at
+`MAX_PAGE` = 2,000 rows and sets `hasMore` when more remain. The app's DTO
+has no `hasMore`, so it applies one page and stops. The cursor is right, so
+nothing is lost, but after any backend change touching more than 2,000 of
+the ~5,600 videos (a rescoring pass, say), the app catches up one page per
+sync: the daily worker, or opening Browse at most every 15 minutes.
+
+Fix: add `hasMore` and keep fetching with the returned cursor, up to a cap,
+recording progress after each page.
+
+### 44. After the first sync the app never gets a 304
+
+The backend's ETag is `W/"<version>-<since>"` (`src/index.ts`). The app sends
+the ETag from its previous request together with the *new* cursor, so the
+`since` parts never match, and every sync after the first is a 200. This is
+the concern #4 raised. It costs little, since an unchanged catalog's delta is
+an empty list, but the 304 path is effectively dead.
+
+Fix (backend): base the ETag on the catalog version alone, or have the app
+send no `If-None-Match` with deltas and keep the ETag for full fetches only.
 
 ### Test gaps
 
