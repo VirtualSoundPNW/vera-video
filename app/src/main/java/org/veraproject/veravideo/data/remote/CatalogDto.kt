@@ -9,6 +9,11 @@ data class CatalogResponseDto(
     val generatedAt: String,
     val cursor: String? = null,
     val delta: Boolean = false,
+    /**
+     * A delta page filled up and more changes remain past [cursor]: fetch
+     * again with it. Always false for a full catalog, which is never paged.
+     */
+    val hasMore: Boolean = false,
     val count: Int = 0,
     val videos: List<CatalogVideoDto> = emptyList(),
 )
