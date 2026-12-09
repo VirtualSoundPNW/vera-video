@@ -59,8 +59,11 @@ class PlaylistRepository @Inject constructor(
 
     suspend fun delete(playlistId: Long) = playlistDao.deletePlaylist(playlistId)
 
-    suspend fun addVideo(playlistId: Long, videoId: String) =
+    /** Appends [videoId]; false if the playlist already had it. */
+    suspend fun addVideo(playlistId: Long, videoId: String): Boolean =
         playlistDao.addVideo(playlistId, videoId, Instant.now())
+
+    suspend fun getName(playlistId: Long): String? = playlistDao.getName(playlistId)
 
     /** Removes [videoId]; returns the index it was at, or -1 if absent. */
     suspend fun removeVideo(playlistId: Long, videoId: String): Int =
