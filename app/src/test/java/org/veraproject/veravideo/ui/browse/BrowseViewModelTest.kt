@@ -41,11 +41,13 @@ class BrowseViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun viewModel(handle: SavedStateHandle = SavedStateHandle()) = BrowseViewModel(
-        graph.catalogRepository,
-        graph.savedSearchRepository,
-        graph.playlistRepository,
-        handle,
+    private fun viewModel(handle: SavedStateHandle = SavedStateHandle()) = graph.track(
+        BrowseViewModel(
+            graph.catalogRepository,
+            graph.savedSearchRepository,
+            graph.playlistRepository,
+            handle,
+        ),
     )
 
     /** The ids the list would show, once its first page has loaded. */
