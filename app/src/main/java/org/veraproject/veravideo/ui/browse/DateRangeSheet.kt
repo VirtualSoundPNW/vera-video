@@ -30,10 +30,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.veraproject.veravideo.R
 import org.veraproject.veravideo.util.formatDate
-import java.time.Duration
 import java.time.Instant
-
-private const val DAY_MS = 24L * 60 * 60 * 1000
+import java.time.ZoneId
 
 /** Which bound the open date-picker dialog is editing. */
 private enum class Bound { AFTER, BEFORE }
@@ -58,6 +56,10 @@ fun DateRangeSheet(
 ) {
     val sheetState = rememberModalBottomSheetState()
     var picking by remember { mutableStateOf<Bound?>(null) }
+
+    // The zone the bounds are displayed in (formatDate uses the same default),
+    // so a picked day means that day as the user sees it.
+    val zone = ZoneId.systemDefault()
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -106,10 +108,11 @@ fun DateRangeSheet(
         Bound.AFTER -> BoundPickerDialog(
             headline = stringResource(R.string.date_range_pick_start),
             initial = after,
+            zone = zone,
             // The start day can't be later than an already-chosen end day.
             selectableUpTo = before,
             onConfirm = { millis ->
-                onRangeChange(millis?.let { startOfDay(it) }, before)
+                onRangeChange(millis?.let { DateBounds.lowerBound(it, zone) }, before)
                 picking = null
             },
             onDismiss = { picking = null },
@@ -118,10 +121,11 @@ fun DateRangeSheet(
         Bound.BEFORE -> BoundPickerDialog(
             headline = stringResource(R.string.date_range_pick_end),
             initial = before,
+            zone = zone,
             // The end day can't be earlier than an already-chosen start day.
             selectableFrom = after,
             onConfirm = { millis ->
-                onRangeChange(after, millis?.let { endOfDay(it) })
+                onRangeChange(after, millis?.let { DateBounds.upperBound(it, zone) })
                 picking = null
             },
             onDismiss = { picking = null },
@@ -150,17 +154,18 @@ private fun DateField(label: String, value: Instant?, onClick: () -> Unit) {
 private fun BoundPickerDialog(
     headline: String,
     initial: Instant?,
+    zone: ZoneId,
     selectableFrom: Instant? = null,
     selectableUpTo: Instant? = null,
     onConfirm: (Long?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val minDay = selectableFrom?.let { floorToUtcDay(it.toEpochMilli()) }
-    val maxDay = selectableUpTo?.let { floorToUtcDay(it.toEpochMilli()) }
-    val today = floorToUtcDay(System.currentTimeMillis())
+    val minDay = selectableFrom?.let { DateBounds.toPickerMillis(it, zone) }
+    val maxDay = selectableUpTo?.let { DateBounds.toPickerMillis(it, zone) }
+    val today = DateBounds.today(Instant.now(), zone)
 
     val state: DatePickerState = rememberDatePickerState(
-        initialSelectedDateMillis = initial?.let { floorToUtcDay(it.toEpochMilli()) },
+        initialSelectedDateMillis = initial?.let { DateBounds.toPickerMillis(it, zone) },
         selectableDates = object : SelectableDates {
             override fun isSelectableDate(utcTimeMillis: Long): Boolean {
                 if (utcTimeMillis > today) return false // videos can't be published in the future
@@ -185,13 +190,3 @@ private fun BoundPickerDialog(
         DatePicker(state = state, title = { Text(headline, modifier = Modifier.padding(24.dp)) })
     }
 }
-
-/** DatePicker returns UTC midnight of the chosen day; that already is the day's start. */
-private fun startOfDay(utcMidnightMillis: Long): Instant = Instant.ofEpochMilli(utcMidnightMillis)
-
-/** For the upper bound, include the whole chosen day: the last instant before the next. */
-private fun endOfDay(utcMidnightMillis: Long): Instant =
-    Instant.ofEpochMilli(utcMidnightMillis).plus(Duration.ofDays(1)).minusMillis(1)
-
-/** Floor an arbitrary instant-in-millis to the UTC midnight the date picker speaks in. */
-private fun floorToUtcDay(millis: Long): Long = millis - Math.floorMod(millis, DAY_MS)
