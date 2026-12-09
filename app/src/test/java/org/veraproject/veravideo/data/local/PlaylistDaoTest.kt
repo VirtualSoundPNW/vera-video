@@ -78,8 +78,8 @@ class PlaylistDaoTest {
         seedVideos("a")
         val id = createPlaylist()
 
-        dao.addVideo(id, "a", now)
-        dao.addVideo(id, "a", now)
+        assertThat(dao.addVideo(id, "a", now)).isTrue()
+        assertThat(dao.addVideo(id, "a", now)).isFalse()
 
         assertThat(order(id)).containsExactly("a")
     }

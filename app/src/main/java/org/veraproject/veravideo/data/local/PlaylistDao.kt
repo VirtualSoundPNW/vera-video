@@ -51,6 +51,9 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists WHERE id = :playlistId")
     fun observePlaylist(playlistId: Long): Flow<PlaylistEntity?>
 
+    @Query("SELECT name FROM playlists WHERE id = :playlistId")
+    suspend fun getName(playlistId: Long): String?
+
     /**
      * The playlist's videos in order, with their status.
      *
@@ -102,12 +105,14 @@ interface PlaylistDao {
 
     /**
      * Append a video, ignoring a video already present so that adding twice is
-     * harmless rather than a constraint crash.
+     * harmless rather than a constraint crash. Returns false when it was
+     * already there.
      */
     @Transaction
-    suspend fun addVideo(playlistId: Long, videoId: String, now: Instant) {
-        val inserted = insertItem(PlaylistItemEntity(playlistId, videoId, maxPosition(playlistId) + 1))
-        if (inserted != -1L) touch(playlistId, now)
+    suspend fun addVideo(playlistId: Long, videoId: String, now: Instant): Boolean {
+        val inserted = insertItem(PlaylistItemEntity(playlistId, videoId, maxPosition(playlistId) + 1)) != -1L
+        if (inserted) touch(playlistId, now)
+        return inserted
     }
 
     /** Remove a video and close the gap so positions stay dense. */

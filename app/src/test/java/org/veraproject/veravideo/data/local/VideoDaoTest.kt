@@ -363,6 +363,22 @@ class VideoDaoTest {
 
     // ---- other queries ----------------------------------------------------
 
+    // Older rows can keep a renamed channel's old title. Grouping by title too
+    // would list the channel twice, each entry with part of its count.
+    @Test
+    fun `a renamed channel is listed once, under its newest title`() = runTest {
+        dao.upsertAll(
+            listOf(
+                video("old", channelId = "UCvera", channelTitle = "Vera Project", publishedAt = Instant.parse("2025-01-01T00:00:00Z")),
+                video("new", channelId = "UCvera", channelTitle = "The Vera Project", publishedAt = Instant.parse("2026-01-01T00:00:00Z")),
+            ),
+        )
+
+        val channels = dao.observeChannels().first()
+
+        assertThat(channels).containsExactly(ChannelSummary("UCvera", "The Vera Project", 2))
+    }
+
     @Test
     fun `groups channels with counts and ignores removed videos`() = runTest {
         dao.upsertAll(

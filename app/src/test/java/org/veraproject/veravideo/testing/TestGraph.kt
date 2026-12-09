@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import org.veraproject.veravideo.data.CatalogRepository
 import org.veraproject.veravideo.data.PlaylistRepository
 import org.veraproject.veravideo.data.SavedSearchRepository
@@ -36,6 +37,15 @@ class TestGraph {
     @Volatile
     var networkDown = false
 
+    /**
+     * When set, each catalog request waits for a permit from this channel, so
+     * a test can hold a sync in flight. [requests] gets one element as each
+     * request arrives.
+     */
+    @Volatile
+    var permits: Channel<Unit>? = null
+    val requests = Channel<Unit>(Channel.UNLIMITED)
+
     val database: VeraDatabase = Room.inMemoryDatabaseBuilder(
         ApplicationProvider.getApplicationContext(),
         VeraDatabase::class.java,
@@ -49,6 +59,8 @@ class TestGraph {
 
     private val api = object : CatalogApi {
         override suspend fun getCatalog(since: String?, ifNoneMatch: String?): Response<CatalogResponseDto> {
+            requests.send(Unit)
+            permits?.receive()
             if (networkDown) throw IOException("network down")
             return Response.error(
                 "".toResponseBody(),
