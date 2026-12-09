@@ -6,6 +6,11 @@ import kotlinx.serialization.Serializable
 /** Mirrors the `CatalogResponse` served by vera-video-backend. */
 @Serializable
 data class CatalogResponseDto(
+    /**
+     * Unread, but deliberately required: every other field has a default, so
+     * without it any JSON object (`{}`, a proxy's `{"error": ...}`) would parse
+     * as an empty catalog instead of failing the sync.
+     */
     val generatedAt: String,
     val cursor: String? = null,
     val delta: Boolean = false,
