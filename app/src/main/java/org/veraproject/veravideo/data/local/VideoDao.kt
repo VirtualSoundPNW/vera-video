@@ -22,13 +22,24 @@ interface VideoDao {
     @Query("SELECT * FROM videos WHERE videoId = :videoId")
     fun observeVideo(videoId: String): Flow<VideoEntity?>
 
-    /** Distinct channels present in the catalog, for the channel filter. */
+    /**
+     * Distinct channels present in the catalog, for the channel filter.
+     *
+     * One row per channel id, titled as its newest video is. Grouping by the
+     * title as well would list a renamed channel twice, with its count split,
+     * whenever older rows still carry the old name.
+     */
     @Query(
         """
-        SELECT channelId, channelTitle, COUNT(*) AS videoCount
-        FROM videos
-        WHERE status = '${VideoStatus.ACTIVE}'
-        GROUP BY channelId, channelTitle
+        SELECT v.channelId,
+               (SELECT t.channelTitle FROM videos t
+                 WHERE t.channelId = v.channelId AND t.status = '${VideoStatus.ACTIVE}'
+                 ORDER BY t.publishedAt DESC, t.videoId ASC
+                 LIMIT 1) AS channelTitle,
+               COUNT(*) AS videoCount
+        FROM videos v
+        WHERE v.status = '${VideoStatus.ACTIVE}'
+        GROUP BY v.channelId
         ORDER BY channelTitle COLLATE NOCASE ASC
         """,
     )

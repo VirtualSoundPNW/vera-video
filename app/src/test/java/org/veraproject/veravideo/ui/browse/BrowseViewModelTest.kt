@@ -5,6 +5,7 @@ import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import androidx.paging.testing.asSnapshot
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -136,6 +137,59 @@ class BrowseViewModelTest {
 
         assertThat(state.syncFailed).isFalse()
         assertThat(state.lastSyncedAt).isNotNull()
+    }
+
+    // A pull during the launch refresh waits on the repository's lock. The
+    // spinner must stay up until that second sync is done too, not drop when
+    // the first one ends.
+    @Test
+    fun `the spinner stays up until every overlapping sync is done`() = runTest {
+        val permits = Channel<Unit>(Channel.UNLIMITED)
+        graph.permits = permits
+        val vm = viewModel()
+        graph.requests.receive() // the launch refresh is in flight
+
+        vm.refresh()
+        permits.send(Unit)
+        graph.requests.receive() // the first finished; the pull is in flight
+
+        assertThat(vm.uiState.first { it.lastSyncedAt != null }.isSyncing).isTrue()
+
+        permits.send(Unit)
+        assertThat(vm.uiState.first { !it.isSyncing }.lastSyncFailed).isFalse()
+    }
+
+    @Test
+    fun `a second pull while one is running does not sync again`() = runTest {
+        graph.syncPrefs.recordSync(cursor = null, etag = null, at = Instant.now(), full = true)
+        val permits = Channel<Unit>(Channel.UNLIMITED)
+        graph.permits = permits
+        val vm = viewModel()
+        vm.uiState.first { it.lastSyncedAt != null } // the launch refresh was skipped as fresh
+
+        vm.refresh()
+        graph.requests.receive()
+        vm.refresh()
+        permits.send(Unit)
+        vm.uiState.first { !it.isSyncing }
+
+        assertThat(graph.requests.tryReceive().isSuccess).isFalse()
+    }
+
+    @Test
+    fun `adding to a playlist confirms it, and says when it was already there`() = runTest {
+        graph.seedVideos(video("a"))
+        val playlistId = graph.playlistRepository.create("Favourites")
+        val vm = viewModel()
+
+        vm.addToPlaylist(playlistId, "a")
+        assertThat(vm.uiState.first { it.playlistNotice != null }.playlistNotice)
+            .isEqualTo(PlaylistNotice("Favourites", alreadyThere = false))
+        vm.dismissPlaylistNotice()
+
+        vm.addToPlaylist(playlistId, "a")
+        assertThat(vm.uiState.first { it.playlistNotice != null }.playlistNotice)
+            .isEqualTo(PlaylistNotice("Favourites", alreadyThere = true))
     }
 
     // The user pulled to refresh and is waiting for an answer, so a failure
