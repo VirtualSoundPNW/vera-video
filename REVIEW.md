@@ -38,6 +38,9 @@ Done from Ideas: Paging 3, and the "last synced" indicator.
 Still open from Ideas: split databases, type-safe Navigation,
 thumbnail size (a backend question), and drag-to-reorder.
 
+A second pass on 2026-12-08 added findings #28–#44; see
+[Second pass](#second-pass-2026-12-08) at the end.
+
 ---
 
 ## Summary
@@ -550,3 +553,233 @@ Missing:
   currently appears on every offline launch.
 - **Drag-to-reorder** as a complement to the up/down buttons for longer
   playlists. Keep the buttons for accessibility, as the code comment argues.
+
+---
+
+## Second pass (2026-12-08)
+
+Reviewed against `main` @ `3814db5`, after PRs #30, #33, #34 and #35. The
+fixes for #1–#27 were spot-checked and hold: sync failures are reported
+rather than thrown, syncs are serialized, the catalog applies in one
+transaction, FTS uses `unicode61` and joins on rowid, lists select a slim
+projection and Browse pages, the player resumes after rotation, and CI builds
+the release variant. The findings below are new, apart from #42, which
+restates the still-open part of #12. Nothing was run on a device; findings
+marked *verified* were checked against the library source in the Gradle
+cache.
+
+### Summary
+
+| # | Severity | Area | Finding |
+|---|---|---|---|
+| 28 | High | Search | The date-range filter is a day off west of UTC, Seattle included |
+| 29 | Medium | Sync | An empty or truncated full response retires the whole catalog for up to a week |
+| 30 | Medium | Sync | A corrupt DataStore file makes every sync fail, permanently |
+| 31 | Medium | Perf | Every full sync rewrites every row and its FTS entry |
+| 32 | Low/Medium | Sync | Overlapping Browse syncs: spinner stops early, a second fetch, last writer wins |
+| 33 | Low/Medium | Player | Landscape hides title, previous/next and Up Next; no fullscreen (device check) |
+| 34 | Low/Medium | Playlists | Remove is one tap with no undo; the FAB covers the last row's controls |
+| 35 | Low | Search | The channel filter can list one channel twice after a rename |
+| 36 | Low | Sync | Room's SQL errors on Android are `android.database.SQLException`, which the sync does not catch (latent) |
+| 37 | Low | UX | "Add to playlist" gives no feedback, even when the video is already there |
+| 38 | Low | a11y/i18n | Thumbnail description repeats the title; two hardcoded format strings |
+| 39 | Low | Memory | Coil builds its own OkHttpClient beside the app's |
+| 40 | Low | Build | Superseded converter artifact; R8 rules that duplicate library rules |
+| 41 | Low | Dead code | Production APIs used only by tests; a required DTO field nothing reads |
+| 42 | Low | Backup | (#12, still open) The catalog counts against the 25 MB backup quota |
+| 43 | Medium | Sync | Paged deltas (`hasMore`) are ignored, so a large backend change takes one page per sync |
+| 44 | Low | Sync | The backend's ETag includes `since`, so after the first sync the app never gets a 304 (backend) |
+
+### 28. The date-range filter is a day off west of UTC
+
+`ui/browse/DateRangeSheet.kt:111-127, 189-197`. The Material date picker
+returns UTC midnight of the chosen day, and the sheet uses that instant
+directly as the bound. `formatDate` (`util/Formatting.kt:38`) renders in the
+device zone. In Seattle (UTC−8/−7):
+
+- Picking "From May 1" stores `2026-05-01T00:00Z`, which is 4–5 pm on Apr 30
+  locally. The chip and the field both read **"Apr 30"**, and the filter lets
+  in that evening's videos.
+- "To May 31" stops at 4–5 pm local on May 31, dropping that evening.
+- `today` (line 160) is the UTC day, so after 4–5 pm local tomorrow becomes
+  selectable; east of UTC, today is unselectable in the morning.
+
+Fix: treat the picker value as a calendar date. Convert it to a `LocalDate`
+in UTC, then to `atStartOfDay(zone)` for the lower bound and the start of the
+next day minus 1 ms for the upper. Convert back the same way for the
+picker's initial selection and its "today". Keep the conversions as pure
+functions and test them in `America/Los_Angeles`.
+
+### 29. An empty or truncated full response retires the whole catalog
+
+`data/local/VideoDao.kt:92-101` marks every locally active video that a full
+response omits as removed. A full response that comes back empty or short,
+because of a redeploy with an empty database, a size limit or a proxy
+truncating the body, empties Browse and marks every playlist entry
+unavailable. `lastFullSyncAt` is still recorded, so the next full sync is 7
+days away, and deltas do not repair it because those videos did not change
+on the backend.
+
+`CatalogResponseDto.count` is parsed but never read. It cannot detect
+truncation, though: the backend sets it to `videos.length`. A body cut off
+in transit already fails JSON parsing.
+
+Fix:
+
+- Refuse a full response that is empty while the local catalog has active
+  videos. Report it as failed and record nothing. (A "retires more than half"
+  rule would lock the app out for good if the backend really shrank.)
+- Build the "still present" set from every id in the response, not only
+  those that parsed. Today a video dropped for a malformed timestamp in a
+  full sync is retired locally although the server listed it (the remaining
+  part of #15).
+
+### 30. A corrupt DataStore file makes every sync fail, permanently
+
+`di/AppModule.kt:51-54` creates the DataStore without a
+`corruptionHandler`. Once the file is corrupt, `data` throws
+`CorruptionException` and so does `edit`, which reads before writing. Every
+sync then returns `Failed`, and nothing ever rewrites the file. The comment
+at `data/prefs/SyncPrefs.kt:43-44` ("the next sync rewrites it") is wrong.
+
+Fix: `ReplaceFileCorruptionHandler { emptyPreferences() }`. Empty sync
+bookkeeping only means the next sync is a full one, which is safe.
+
+### 31. Every full sync rewrites every row and its FTS entry
+
+*Verified* in `room-runtime` 2.8.5 `EntityUpsertAdapter`: `@Upsert` tries an
+INSERT per row and, for a row that exists, catches the constraint exception
+and runs an UPDATE. For a full sync of N videos that is N exceptions and N
+UPDATEs, and every UPDATE fires the FTS triggers, which delete and reinsert
+the title, description and tags.
+
+Fix: in `applyCatalog`, read `(videoId, updatedAt, status)` for the catalog
+and, for a full response, upsert only rows that are new or whose `updatedAt`
+or `status` differ. The backend already advances `updatedAt` only on real
+changes. (FTS4 merges its segments on its own as they accumulate, so an
+explicit `optimize` is not needed once unchanged rows are skipped.)
+
+### 32. Overlapping Browse syncs
+
+`ui/browse/BrowseViewModel.kt:182-193` launches a coroutine per request, each
+setting `isSyncing` on its own. Pulling to refresh while the launch-time
+refresh is running:
+
+- stops the spinner when the first finishes, while the second still waits on
+  the repository mutex,
+- then fetches again, and
+- lets whichever finishes last decide `lastSyncFailed`.
+
+Fix: keep the running sync's `Job`; a new request joins it, or starts a
+user-initiated sync after it only if the running one was automatic.
+
+### 33. Landscape hides the player's controls
+
+`ui/player/PlayerScreen.kt:140-143`. In landscape,
+`fillMaxWidth().aspectRatio(16f / 9f)` cannot fit, so the player takes all the
+height the column has left. The title, previous/next and Up Next get none.
+There is no fullscreen mode either. Needs a device check.
+
+Fix: in landscape, give the player the screen and keep previous/next
+reachable (for example a side-by-side layout, or the library's fullscreen
+support with the app bar hidden).
+
+### 34. Remove is one tap with no undo
+
+`ui/playlists/PlaylistDetailScreen.kt:177`. Delete sits directly under "move
+down" in a stack of three icon buttons, and acts at once. Offer Undo in a
+snackbar. Also, the "Play all" FAB covers the last row's controls; give the
+`LazyColumn` (line 136) bottom content padding.
+
+### 35. The channel filter can list one channel twice
+
+`VideoDao.observeChannels` (`data/local/VideoDao.kt:27-31`) groups by
+`channelId, channelTitle`. If a channel is renamed and older rows keep the
+old title, the channel appears twice with split counts. Group by `channelId`
+and take the title from the newest video.
+
+### 36. Room's SQL errors on Android are `android.database.SQLException`
+
+`data/CatalogRepository.kt:149` catches `android.database.sqlite.SQLiteException`.
+*Verified* in `sqlite-android` 2.6.2: on Android, `androidx.sqlite.SQLiteException`
+is a typealias for the **parent** class `android.database.SQLException`, so an
+error Room raises itself escapes the catch and reaches `viewModelScope`.
+Latent with the framework driver Room uses today. Catch
+`android.database.SQLException`.
+
+### 37. "Add to playlist" gives no feedback
+
+`ui/browse/BrowseScreen.kt:247-260`. Nothing confirms an add, and adding a
+video that is already in the playlist silently does nothing. Show "Added to
+X" or "Already in X" in a snackbar.
+
+### 38. Accessibility and translatable text
+
+- `ui/components/VideoRow.kt:125`: the thumbnail's content description is the
+  title again, so TalkBack reads it twice. Make it `null`.
+- `ui/player/PlayerScreen.kt:149, 161`: `"$channel · $date"` and
+  `"${index} / ${size}"` are hardcoded. Move them to string resources so
+  translations can reorder them.
+
+### 39. Coil builds its own OkHttpClient
+
+`coil-network-okhttp` creates a client of its own, so the app runs two
+connection pools and dispatchers. Install a singleton `ImageLoader` that
+uses the injected client.
+
+### 40. Build hygiene
+
+- `com.jakewharton.retrofit:retrofit2-kotlinx-serialization-converter` is
+  superseded by Retrofit's own `com.squareup.retrofit2:converter-kotlinx-serialization`.
+- Most of `app/proguard-rules.pro` restates rules that kotlinx.serialization
+  and Retrofit ship as consumer rules. Check with an R8 rules analysis before
+  trimming.
+- `android.enableR8.fullMode=true` is still in `gradle.properties` (see #25).
+
+### 41. Dead code
+
+- `VideoDao.search` / `searchRaw` and `ShareLinks.isTruncated` are used only
+  by tests. `PlaylistDetailUiState.shareTruncated` re-implements
+  `isTruncated` instead of calling it.
+- `CatalogRepository.clearCache` has no caller in the app.
+- `CatalogResponseDto.generatedAt` is required, so a response without it
+  fails the sync, but nothing reads it.
+
+### 42. The catalog counts against the backup quota (#12, still open)
+
+The catalog shares `vera-video.db` with playlists and saved searches, so it
+is backed up with them. As the catalog grows toward the 25 MB Auto Backup
+quota, backups stop, and the user's playlists stop being backed up too. See
+"Split the databases" in Ideas.
+
+### 43. Paged deltas are ignored
+
+The backend (`vera-video-backend` `src/db.ts` `catalogSince`) pages deltas at
+`MAX_PAGE` = 2,000 rows and sets `hasMore` when more remain. The app's DTO
+has no `hasMore`, so it applies one page and stops. The cursor is right, so
+nothing is lost, but after any backend change touching more than 2,000 of
+the ~5,600 videos (a rescoring pass, say), the app catches up one page per
+sync: the daily worker, or opening Browse at most every 15 minutes.
+
+Fix: add `hasMore` and keep fetching with the returned cursor, up to a cap,
+recording progress after each page.
+
+### 44. After the first sync the app never gets a 304
+
+The backend's ETag is `W/"<version>-<since>"` (`src/index.ts`). The app sends
+the ETag from its previous request together with the *new* cursor, so the
+`since` parts never match, and every sync after the first is a 200. This is
+the concern #4 raised. It costs little, since an unchanged catalog's delta is
+an empty list, but the 304 path is effectively dead.
+
+Fix (backend): base the ETag on the catalog version alone, or have the app
+send no `If-None-Match` with deltas and keep the ETag for full fetches only.
+
+### Test gaps
+
+- Date conversions for #28 in a zone west of UTC.
+- #29: an empty full response, a `count` mismatch, and a malformed-timestamp
+  video in a full sync.
+- #30: the corruption fallback.
+- #32: overlapping refreshes.
+- `SavedSearchesViewModel` and `PlaylistDetailViewModel` have no tests.
