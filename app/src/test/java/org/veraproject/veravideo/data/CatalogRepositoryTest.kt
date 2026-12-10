@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
-import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,7 +30,9 @@ import org.veraproject.veravideo.data.prefs.SyncPrefs
 import org.veraproject.veravideo.data.remote.CatalogApi
 import org.veraproject.veravideo.di.AppModule
 import org.veraproject.veravideo.domain.SearchQuery
+import org.veraproject.veravideo.testing.searchAll
 import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.io.File
 import java.time.Duration
 import java.time.Instant
@@ -128,7 +129,7 @@ class CatalogRepositoryTest {
         server.enqueue(builder.build())
     }
 
-    private suspend fun storedIds() = videoDao.search(SearchQuery()).first().map { it.videoId }
+    private suspend fun storedIds() = videoDao.searchAll(SearchQuery()).map { it.videoId }
 
     @Test
     fun `stores videos from a full sync`() = runTest {

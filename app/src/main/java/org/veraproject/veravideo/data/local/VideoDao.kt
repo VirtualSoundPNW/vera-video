@@ -69,19 +69,10 @@ interface VideoDao {
      * [observedEntities] keeps the Flow reactive to writes on both tables.
      */
     @RawQuery(observedEntities = [VideoEntity::class, VideoFtsEntity::class])
-    fun searchRaw(query: SupportSQLiteQuery): Flow<List<VideoListItem>>
-
-    @RawQuery(observedEntities = [VideoEntity::class, VideoFtsEntity::class])
     fun searchPagedRaw(query: SupportSQLiteQuery): PagingSource<Int, VideoListItem>
 
     @RawQuery(observedEntities = [VideoEntity::class, VideoFtsEntity::class])
     fun countRaw(query: SupportSQLiteQuery): Flow<Int>
-
-    /**
-     * Every match at once. For small result sets and tests; it runs exactly
-     * the SQL [searchPaged] pages through, so tests of one cover the other.
-     */
-    fun search(query: SearchQuery): Flow<List<VideoListItem>> = searchRaw(buildSearchQuery(query))
 
     /**
      * Matches a page at a time, for the Browse list: memory stays bounded by

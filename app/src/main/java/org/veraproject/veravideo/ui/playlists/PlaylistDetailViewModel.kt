@@ -28,7 +28,7 @@ data class PlaylistDetailUiState(
     val canPlay: Boolean get() = playableVideos.isNotEmpty()
 
     /** True when the playlist is longer than a single share link can carry. */
-    val shareTruncated: Boolean get() = playableVideos.size > ShareLinks.MAX_PLAYLIST_VIDEOS
+    val shareTruncated: Boolean get() = ShareLinks.isTruncated(playableVideos.map { it.videoId })
 }
 
 @HiltViewModel

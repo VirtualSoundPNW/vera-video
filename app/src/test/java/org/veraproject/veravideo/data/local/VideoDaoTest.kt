@@ -12,6 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.veraproject.veravideo.domain.SearchQuery
 import org.veraproject.veravideo.domain.SortOrder
+import org.veraproject.veravideo.testing.searchAll
 import java.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
@@ -57,7 +58,7 @@ class VideoDaoTest {
         updatedAt = updatedAt,
     )
 
-    private suspend fun search(query: SearchQuery) = dao.search(query).first().map { it.videoId }
+    private suspend fun search(query: SearchQuery) = dao.searchAll(query).map { it.videoId }
 
     // ---- full-text search -------------------------------------------------
 
@@ -191,7 +192,7 @@ class VideoDaoTest {
         dao.upsertAll(listOf(video("a", title = "Chastity Belt")))
 
         listOf("\"", "-", "*", "^", "chastity \"belt", "NOT belt", "a OR b", "(", ":").forEach { input ->
-            dao.search(SearchQuery(text = input)).first()
+            dao.searchAll(SearchQuery(text = input))
         }
     }
 
