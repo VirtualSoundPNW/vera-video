@@ -1,7 +1,6 @@
 package org.veraproject.veravideo.data
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.room.Room
@@ -64,7 +63,8 @@ class CatalogRepositoryTest {
         // TestScope's scheduler only advances inside runTest — so its first read
         // would block forever.
         dataStoreScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-        dataStore = PreferenceDataStoreFactory.create(scope = dataStoreScope) { dataStoreFile }
+        // The production factory, so its corruption handling is tested too.
+        dataStore = SyncPrefs.createDataStore(dataStoreScope) { dataStoreFile }
 
         // The production instance, so lenient-parsing settings are tested too.
         val json = AppModule.provideJson()
@@ -89,11 +89,13 @@ class CatalogRepositoryTest {
         videos: String,
         cursor: String = "2026-07-01T00:00:00Z",
         delta: Boolean = false,
+        hasMore: Boolean = false,
     ) = """
         {
           "generatedAt": "2026-07-01T00:00:00Z",
           "cursor": "$cursor",
           "delta": $delta,
+          "hasMore": $hasMore,
           "count": 0,
           "videos": [$videos]
         }
@@ -403,6 +405,99 @@ class CatalogRepositoryTest {
         val request = server.takeRequest()
         assertThat(request.url.queryParameter("since")).isNull()
         assertThat(request.headers["If-None-Match"]).isNull()
+    }
+
+    // A full catalog lists every active video, so an empty one would retire
+    // them all, with the next full sync that could undo it a week away.
+    @Test
+    fun `an empty full catalog is refused when the local one has videos`() = runTest {
+        enqueue(catalogJson(listOf(videoJson("a"), videoJson("b")).joinToString(",")))
+        repository.sync()
+        server.takeRequest()
+        dataStore.edit { it.remove(SyncPrefs.KEY_LAST_FULL_SYNC_AT) }
+
+        enqueue(catalogJson(""))
+        val result = repository.sync()
+
+        assertThat(result).isInstanceOf(SyncResult.Failed::class.java)
+        assertThat(storedIds()).containsExactly("a", "b")
+        server.takeRequest()
+
+        // Nothing was recorded, so the next sync tries a full fetch again.
+        enqueue(catalogJson(videoJson("a")))
+        repository.sync()
+        assertThat(server.takeRequest().url.queryParameter("since")).isNull()
+    }
+
+    @Test
+    fun `an empty full catalog is accepted on a first sync`() = runTest {
+        enqueue(catalogJson(""))
+
+        val result = repository.sync()
+
+        assertThat(result).isInstanceOf(SyncResult.Updated::class.java)
+    }
+
+    // The backend pages deltas at about 2,000 rows. Taking one page per sync
+    // would leave the app days behind after a large backend change.
+    @Test
+    fun `a paged delta is followed to the end in one sync`() = runTest {
+        enqueue(catalogJson(videoJson("a"), cursor = "2026-07-05T00:00:00Z"))
+        repository.sync()
+        server.takeRequest()
+
+        enqueue(catalogJson(videoJson("b"), cursor = "2026-07-06T00:00:00Z", delta = true, hasMore = true))
+        enqueue(catalogJson(videoJson("c"), cursor = "2026-07-07T00:00:00Z", delta = true))
+        val result = repository.sync()
+
+        assertThat(server.takeRequest().url.queryParameter("since")).isEqualTo("2026-07-05T00:00:00Z")
+        assertThat(server.takeRequest().url.queryParameter("since")).isEqualTo("2026-07-06T00:00:00Z")
+        assertThat(storedIds()).containsExactly("a", "b", "c")
+        assertThat((result as SyncResult.Updated).upserted).isEqualTo(2)
+        assertThat(SyncPrefs(dataStore).current().cursor).isEqualTo("2026-07-07T00:00:00Z")
+    }
+
+    @Test
+    fun `a failed later page keeps the progress of earlier ones`() = runTest {
+        enqueue(catalogJson(videoJson("a"), cursor = "2026-07-05T00:00:00Z"))
+        repository.sync()
+
+        enqueue(catalogJson(videoJson("b"), cursor = "2026-07-06T00:00:00Z", delta = true, hasMore = true))
+        enqueue("", code = 500)
+        val result = repository.sync()
+
+        assertThat(result).isInstanceOf(SyncResult.Failed::class.java)
+        assertThat(storedIds()).containsExactly("a", "b")
+        assertThat(SyncPrefs(dataStore).current().cursor).isEqualTo("2026-07-06T00:00:00Z")
+    }
+
+    // The server still lists a video whose fields did not parse, so it has not
+    // gone anywhere: retiring it would hide it from Browse and its playlists.
+    @Test
+    fun `a full sync keeps a video the server listed but the app could not parse`() = runTest {
+        enqueue(catalogJson(listOf(videoJson("a"), videoJson("b")).joinToString(",")))
+        repository.sync()
+
+        val malformedB = videoJson("b").replace("\"2026-05-01T00:00:00Z\"", "\"not-a-date\"")
+        enqueue(catalogJson(listOf(videoJson("a"), malformedB).joinToString(",")))
+        val result = repository.sync()
+
+        assertThat(storedIds()).containsExactly("a", "b")
+        assertThat((result as SyncResult.Updated).removed).isEqualTo(0)
+    }
+
+    // Without a corruption handler, every read and edit of a corrupt file
+    // throws: every sync fails, and nothing ever rewrites the file.
+    @Test
+    fun `a corrupt sync prefs file is replaced rather than failing every sync`() = runTest {
+        dataStoreFile.writeBytes(byteArrayOf(-1, -1, -1, -1, -1, -1))
+
+        enqueue(catalogJson(videoJson("a"), cursor = "2026-07-05T00:00:00Z"))
+        val result = repository.sync()
+
+        assertThat(result).isInstanceOf(SyncResult.Updated::class.java)
+        assertThat(server.takeRequest().url.queryParameter("since")).isNull()
+        assertThat(SyncPrefs(dataStore).current().cursor).isEqualTo("2026-07-05T00:00:00Z")
     }
 
     private companion object {

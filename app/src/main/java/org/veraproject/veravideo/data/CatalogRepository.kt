@@ -1,6 +1,6 @@
 package org.veraproject.veravideo.data
 
-import android.database.sqlite.SQLiteException
+import android.database.SQLException
 import android.util.Log
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
@@ -88,9 +88,13 @@ class CatalogRepository @Inject constructor(
      * catalog: deltas never re-send a row the app missed (one dropped for a
      * malformed date, say), and a full response reconciles that.
      *
+     * A delta that the backend paged (`hasMore`) is followed to the end, up to
+     * [MAX_DELTA_PAGES] requests, recording progress after each page.
+     *
      * Failure is reported, not thrown: the local catalog is still perfectly
      * usable and callers decide whether to surface it. That includes a body
-     * that is not the catalog at all, such as a captive portal's login page.
+     * that is not the catalog at all, such as a captive portal's login page,
+     * and a full catalog that came back empty (see [syncLocked]).
      */
     suspend fun sync(): SyncResult = syncMutex.withLock { syncLocked() }
 
@@ -113,40 +117,64 @@ class CatalogRepository @Inject constructor(
         val now = Instant.now()
         val forceFull = state.lastFullSyncAt == null ||
             Duration.between(state.lastFullSyncAt, now) >= FULL_SYNC_INTERVAL
-        val cursor = if (forceFull) null else state.cursor
-        val etag = if (forceFull) null else state.etag
+        var cursor = if (forceFull) null else state.cursor
+        var etag = if (forceFull) null else state.etag
+        var upserted = 0
+        var removed = 0
+        var pages = 0
 
-        val response = api.getCatalog(since = cursor, ifNoneMatch = etag)
+        while (true) {
+            val response = api.getCatalog(since = cursor, ifNoneMatch = etag)
 
-        when {
-            response.code() == HTTP_NOT_MODIFIED -> {
+            if (response.code() == HTTP_NOT_MODIFIED) {
                 // A 304 should repeat the ETag but need not; one that omits it
                 // still means our copy is current, so keep the one we sent.
                 syncPrefs.recordSync(cursor, response.headers()[HEADER_ETAG] ?: etag, now, full = false)
-                SyncResult.NotModified
+                return if (pages == 0) SyncResult.NotModified else SyncResult.Updated(upserted, removed)
+            }
+            if (!response.isSuccessful) {
+                return SyncResult.Failed(IOException("catalog sync failed: HTTP ${response.code()}"))
+            }
+            val body = response.body() ?: return SyncResult.Failed(IOException("catalog sync returned no body"))
+
+            // A full catalog lists every active video, so an empty one would
+            // retire the whole local catalog, and the next full sync that could
+            // undo it is a week away. An empty catalog is far likelier to be a
+            // backend fault (a redeploy onto an empty database) than the truth.
+            if (!body.delta && body.videos.isEmpty() && videoDao.activeCount() > 0) {
+                return SyncResult.Failed(IOException("full catalog came back empty; keeping the local copy"))
             }
 
-            !response.isSuccessful -> SyncResult.Failed(IOException("catalog sync failed: HTTP ${response.code()}"))
+            val videos = body.videos.mapNotNull { it.toEntity() }
+            if (videos.size < body.videos.size) {
+                val dropped = body.videos.map { it.videoId } - videos.map { it.videoId }.toSet()
+                Log.w(TAG, "dropped ${dropped.size} video(s) with malformed timestamps: $dropped")
+            }
+            val listedIds = body.videos.mapTo(HashSet()) { it.videoId }
+            removed += videoDao.applyCatalog(videos, listedIds, isDelta = body.delta)
+            upserted += videos.size
+            pages++
 
-            else -> {
-                val body = response.body() ?: return SyncResult.Failed(IOException("catalog sync returned no body"))
-                val videos = body.videos.mapNotNull { it.toEntity() }
-                if (videos.size < body.videos.size) {
-                    val dropped = body.videos.map { it.videoId } - videos.map { it.videoId }.toSet()
-                    Log.w(TAG, "dropped ${dropped.size} video(s) with malformed timestamps: $dropped")
-                }
-                val removed = videoDao.applyCatalog(videos, isDelta = body.delta)
-                syncPrefs.recordSync(body.cursor ?: cursor, response.headers()[HEADER_ETAG], now, full = !body.delta)
-                SyncResult.Updated(upserted = videos.size, removed = removed)
+            cursor = body.cursor ?: cursor
+            etag = response.headers()[HEADER_ETAG]
+            syncPrefs.recordSync(cursor, etag, now, full = !body.delta)
+
+            if (!body.delta || !body.hasMore) break
+            if (pages >= MAX_DELTA_PAGES) {
+                Log.w(TAG, "delta still has more after $pages pages; the next sync continues from the cursor")
+                break
             }
         }
+        SyncResult.Updated(upserted = upserted, removed = removed)
     } catch (e: IOException) {
         SyncResult.Failed(e)
     } catch (e: retrofit2.HttpException) {
         SyncResult.Failed(e)
     } catch (e: SerializationException) {
         SyncResult.Failed(e)
-    } catch (e: SQLiteException) {
+    } catch (e: SQLException) {
+        // The parent of android.database.sqlite.SQLiteException: on Android,
+        // the SQLiteException Room raises itself is a typealias for this class.
         SyncResult.Failed(e)
     }
 
@@ -163,6 +191,12 @@ class CatalogRepository @Inject constructor(
         const val TAG = "CatalogRepository"
         const val HTTP_NOT_MODIFIED = 304
         const val HEADER_ETAG = "ETag"
+
+        /**
+         * Pages one sync follows. The backend pages deltas at about 2,000
+         * rows, so this covers a change to the whole catalog several times over.
+         */
+        const val MAX_DELTA_PAGES = 10
 
         /** How often a full catalog replaces deltas, as a reconciliation safety net. */
         val FULL_SYNC_INTERVAL: Duration = Duration.ofDays(7)

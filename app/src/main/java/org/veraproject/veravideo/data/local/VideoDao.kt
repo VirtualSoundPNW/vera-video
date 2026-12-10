@@ -11,6 +11,7 @@ import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 import org.veraproject.veravideo.domain.SearchQuery
 import org.veraproject.veravideo.domain.SortOrder
+import java.time.Instant
 
 @Dao
 interface VideoDao {
@@ -33,8 +34,12 @@ interface VideoDao {
     )
     fun observeChannels(): Flow<List<ChannelSummary>>
 
-    @Query("SELECT videoId FROM videos WHERE status = '${VideoStatus.ACTIVE}'")
-    suspend fun activeVideoIds(): List<String>
+    /** What a sync compares against: every local row's id, version and status. */
+    @Query("SELECT videoId, updatedAt, status FROM videos")
+    suspend fun syncStates(): List<VideoSyncState>
+
+    @Query("SELECT COUNT(*) FROM videos WHERE status = '${VideoStatus.ACTIVE}'")
+    suspend fun activeCount(): Int
 
     @Query("UPDATE videos SET status = :status WHERE videoId IN (:videoIds)")
     suspend fun updateStatus(videoIds: List<String>, status: String)
@@ -83,22 +88,45 @@ interface VideoDao {
      * One transaction, so a crash cannot leave rows upserted but stale ones
      * still active, and observers re-query once rather than once per step.
      *
+     * A full response writes only rows that are new or whose `updatedAt` or
+     * `status` differ. The backend advances `updatedAt` only on a real change,
+     * and writing everything would rewrite the whole catalog weekly: `@Upsert`
+     * runs an INSERT that fails and an UPDATE for every existing row, and each
+     * UPDATE makes the FTS triggers delete and reindex the row's text. A delta
+     * holds only rows that changed, so all of it is written.
+     *
      * A full response lists only what is currently active, so anything active
-     * locally but absent from it is gone. Reconciling this way, rather than
-     * wiping the table, keeps rows that playlists point at. Deltas carry their
-     * own 'removed' rows, so they need no reconciliation.
+     * locally that it does not list is gone. [listedIds] is every id the
+     * response named, including any dropped for malformed fields: the server
+     * still lists those, so they are not retired. Reconciling this way, rather
+     * than wiping the table, keeps rows that playlists point at. Deltas carry
+     * their own 'removed' rows, so they need no reconciliation.
      */
     @Transaction
-    suspend fun applyCatalog(videos: List<VideoEntity>, isDelta: Boolean): Int {
-        upsertAll(videos)
-        if (isDelta) return videos.count { it.status == VideoStatus.REMOVED }
+    suspend fun applyCatalog(videos: List<VideoEntity>, listedIds: Set<String>, isDelta: Boolean): Int {
+        if (isDelta && videos.isEmpty()) return 0
 
-        val returned = videos.mapTo(HashSet()) { it.videoId }
-        val stale = activeVideoIds().filterNot { it in returned }
+        val local = syncStates().associateBy { it.videoId }
+        val changed = if (isDelta) videos else videos.filter { video ->
+            val current = local[video.videoId]
+            // Compared in millis, the precision Room stores instants at.
+            current == null ||
+                current.updatedAt.toEpochMilli() != video.updatedAt.toEpochMilli() ||
+                current.status != video.status
+        }
+        upsertAll(changed)
+        val newlyRemoved = changed.count { video ->
+            video.status == VideoStatus.REMOVED && local[video.videoId]?.status != VideoStatus.REMOVED
+        }
+        if (isDelta) return newlyRemoved
+
+        val stale = local.values
+            .filter { it.status == VideoStatus.ACTIVE && it.videoId !in listedIds }
+            .map { it.videoId }
         stale.chunked(SQLITE_VARIABLE_CHUNK).forEach { chunk ->
             updateStatus(chunk, VideoStatus.REMOVED)
         }
-        return stale.size
+        return newlyRemoved + stale.size
     }
 
     companion object {
@@ -178,4 +206,11 @@ data class ChannelSummary(
     val channelId: String,
     val channelTitle: String,
     val videoCount: Int,
+)
+
+/** A local row's identity and version, for deciding what a sync must write. */
+data class VideoSyncState(
+    val videoId: String,
+    val updatedAt: Instant,
+    val status: String,
 )

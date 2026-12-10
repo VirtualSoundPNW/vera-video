@@ -38,7 +38,7 @@ class PlayerViewModelTest {
     }
 
     private fun viewModel(handle: SavedStateHandle) =
-        PlayerViewModel(graph.catalogRepository, graph.playlistRepository, handle)
+        graph.track(PlayerViewModel(graph.catalogRepository, graph.playlistRepository, handle))
 
     private fun handle(videoId: String, playlistId: Long? = null) = SavedStateHandle(
         buildMap {
