@@ -65,8 +65,13 @@ class PlaylistRepository @Inject constructor(
 
     suspend fun getName(playlistId: Long): String? = playlistDao.getName(playlistId)
 
-    suspend fun removeVideo(playlistId: Long, videoId: String) =
+    /** Removes [videoId]; returns the index it was at, or -1 if absent. */
+    suspend fun removeVideo(playlistId: Long, videoId: String): Int =
         playlistDao.removeVideo(playlistId, videoId, Instant.now())
+
+    /** Puts a removed video back at [index]; the undo for [removeVideo]. */
+    suspend fun restoreVideo(playlistId: Long, videoId: String, index: Int): Boolean =
+        playlistDao.insertVideoAt(playlistId, videoId, index, Instant.now())
 
     /** Moves [videoId] by [offset] places from where it currently is (negative is up). */
     suspend fun moveVideo(playlistId: Long, videoId: String, offset: Int) =

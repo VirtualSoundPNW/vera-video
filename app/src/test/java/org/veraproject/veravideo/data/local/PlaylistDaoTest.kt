@@ -272,4 +272,43 @@ class PlaylistDaoTest {
 
         assertThat(dao.observePlaylist(id).first()!!.updatedAt).isEqualTo(later)
     }
+
+    // ---- undoing a removal -------------------------------------------------
+
+    @Test
+    fun `removing reports where the video was`() = runTest {
+        seedVideos("a", "b", "c")
+        val id = createPlaylist()
+        listOf("a", "b", "c").forEach { dao.addVideo(id, it, now) }
+
+        assertThat(dao.removeVideo(id, "b", now)).isEqualTo(1)
+        assertThat(dao.removeVideo(id, "b", now)).isEqualTo(-1)
+    }
+
+    @Test
+    fun `a removed video goes back where it was`() = runTest {
+        seedVideos("a", "b", "c")
+        val id = createPlaylist()
+        listOf("a", "b", "c").forEach { dao.addVideo(id, it, now) }
+
+        val index = dao.removeVideo(id, "b", now)
+        assertThat(dao.insertVideoAt(id, "b", index, now)).isTrue()
+
+        assertThat(order(id)).containsExactly("a", "b", "c").inOrder()
+        // Positions stay dense, so later moves and appends still line up.
+        dao.addVideo(id, "d", now)
+        assertThat(order(id)).containsExactly("a", "b", "c", "d").inOrder()
+    }
+
+    @Test
+    fun `restoring past the end appends, and restoring a present video does nothing`() = runTest {
+        seedVideos("a", "b")
+        val id = createPlaylist()
+        dao.addVideo(id, "a", now)
+
+        assertThat(dao.insertVideoAt(id, "b", 10, now)).isTrue()
+        assertThat(dao.insertVideoAt(id, "a", 0, now)).isFalse()
+
+        assertThat(order(id)).containsExactly("a", "b").inOrder()
+    }
 }

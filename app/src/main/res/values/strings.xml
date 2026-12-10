@@ -76,6 +76,8 @@
     <string name="added_to_playlist">Added to %1$s</string>
     <string name="already_in_playlist">Already in %1$s</string>
     <string name="remove_from_playlist">Remove from playlist</string>
+    <string name="removed_from_playlist">Removed “%1$s”</string>
+    <string name="undo">Undo</string>
     <string name="play_all">Play all</string>
     <string name="share_playlist">Share playlist</string>
     <string name="share_truncated_notice">Sharing includes the first %1$d videos.</string>
