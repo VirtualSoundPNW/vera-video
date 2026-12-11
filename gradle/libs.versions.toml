@@ -6,9 +6,9 @@ agp = "9.5.3"
 # Newer than the KGP/KSP that AGP 9.3 bundles (2.2.10 / 2.2.10-2.0.2): that KSP
 # registers generated sources via the `kotlin.sourceSets` DSL, which built-in
 # Kotlin rejects. These versions use the supported `android.sourceSets` path.
-kotlin = "2.4.21"
-ksp = "2.3.14"
-hilt = "2.60.1"
+kotlin = "2.5.0"
+ksp = "2.3.15"
+hilt = "2.61"
 
 # SDK levels. minSdk 26 gives native java.time and mandatory notification
 # channels (no legacy branch), and still covers ~97% of active devices.
@@ -21,7 +21,7 @@ targetSdk = "37"
 
 androidxCore = "1.19.1"
 activityCompose = "1.13.0"
-composeBom = "2026.11.01"
+composeBom = "2026.12.00"
 lifecycle = "2.11.0"
 navigationCompose = "2.10.2"
 room = "2.8.5"
@@ -34,7 +34,7 @@ retrofit = "3.0.0"
 okhttp = "5.5.1"
 kotlinxSerialization = "1.13.0"
 coroutines = "1.11.0"
-coil = "3.6.3"
+coil = "3.7.0"
 # The official YouTube Android Player API is defunct; this is the maintained
 # IFrame-player wrapper and the ToS-compliant way to embed playback.
 youtubePlayer = "13.1.0"
