@@ -11,6 +11,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # Hilt can't read Kotlin 2.5 metadata yet (hiltJavaCompileDebug fails:
+      # "maximum supported version is 2.4.0"). See dependency-holds.yml.
+      - dependency-name: "org.jetbrains.kotlin*"
+        versions: [">= 2.5.0"]
     groups:
       # One PR per week for routine bumps rather than a swarm.
       gradle-dependencies:
