@@ -1,0 +1,21 @@
+# Why each Dependabot `ignore` in dependabot.yml exists and when it can be
+# lifted. git-mgr reads this file and reports daily whether each hold can go.
+holds:
+  - id: kotlin-2.5
+    ignores: "org.jetbrains.kotlin*"
+    ecosystem: gradle
+    branches: auto
+    reason: >-
+      Hilt (Dagger 2.61) bundles a kotlin-metadata-jvm that reads metadata only
+      up to 2.4.0, so Kotlin 2.5.0 fails :app:hiltJavaCompileDebug with
+      "Provided Metadata instance has version 2.5.0, while maximum supported
+      version is 2.4.0".
+    refs: [44]
+    clear_when:
+      issue_closed: google/dagger#5415
+    action: |
+      Once a Hilt release supports Kotlin 2.5: remove the `ignore` block from
+      the gradle entry in .github/dependabot.yml and delete this hold. Bump
+      `hilt` and `kotlin` together in gradle/libs.versions.toml, then check
+      `./gradlew :app:assembleDebug :app:testDebugUnitTest` (KSP must stay
+      compatible too; see the toolchain notes in CLAUDE.md).
