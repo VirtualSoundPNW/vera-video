@@ -2,16 +2,17 @@ package org.veraproject.veravideo.di
 
 import android.content.Context
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.Room
-import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -21,8 +22,10 @@ import org.veraproject.veravideo.data.local.PlaylistDao
 import org.veraproject.veravideo.data.local.SavedSearchDao
 import org.veraproject.veravideo.data.local.VeraDatabase
 import org.veraproject.veravideo.data.local.VideoDao
+import org.veraproject.veravideo.data.prefs.SyncPrefs
 import org.veraproject.veravideo.data.remote.CatalogApi
 import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
@@ -49,7 +52,7 @@ object AppModule {
     @Provides
     @Singleton
     fun provideDataStore(@ApplicationContext context: Context): DataStore<Preferences> =
-        PreferenceDataStoreFactory.create {
+        SyncPrefs.createDataStore(CoroutineScope(Dispatchers.IO + SupervisorJob())) {
             context.preferencesDataStoreFile("sync_prefs")
         }
 

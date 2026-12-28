@@ -51,6 +51,9 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists WHERE id = :playlistId")
     fun observePlaylist(playlistId: Long): Flow<PlaylistEntity?>
 
+    @Query("SELECT name FROM playlists WHERE id = :playlistId")
+    suspend fun getName(playlistId: Long): String?
+
     /**
      * The playlist's videos in order, with their status.
      *
@@ -102,20 +105,46 @@ interface PlaylistDao {
 
     /**
      * Append a video, ignoring a video already present so that adding twice is
-     * harmless rather than a constraint crash.
+     * harmless rather than a constraint crash. Returns false when it was
+     * already there.
      */
     @Transaction
-    suspend fun addVideo(playlistId: Long, videoId: String, now: Instant) {
-        val inserted = insertItem(PlaylistItemEntity(playlistId, videoId, maxPosition(playlistId) + 1))
-        if (inserted != -1L) touch(playlistId, now)
+    suspend fun addVideo(playlistId: Long, videoId: String, now: Instant): Boolean {
+        val inserted = insertItem(PlaylistItemEntity(playlistId, videoId, maxPosition(playlistId) + 1)) != -1L
+        if (inserted) touch(playlistId, now)
+        return inserted
     }
 
-    /** Remove a video and close the gap so positions stay dense. */
+    /**
+     * Remove a video and close the gap so positions stay dense. Returns the
+     * index it was at, for [insertVideoAt] to undo the removal, or -1 if it
+     * was not in the playlist.
+     */
     @Transaction
-    suspend fun removeVideo(playlistId: Long, videoId: String, now: Instant) {
+    suspend fun removeVideo(playlistId: Long, videoId: String, now: Instant): Int {
+        val index = orderedVideoIds(playlistId).indexOf(videoId)
+        if (index < 0) return -1
         deleteItem(playlistId, videoId)
         renumber(playlistId)
         touch(playlistId, now)
+        return index
+    }
+
+    /**
+     * Put [videoId] back at [index] (clamped to the playlist's length),
+     * shifting later entries down. Returns false if it is already there.
+     */
+    @Transaction
+    suspend fun insertVideoAt(playlistId: Long, videoId: String, index: Int, now: Instant): Boolean {
+        val ids = orderedVideoIds(playlistId).toMutableList()
+        if (videoId in ids) return false
+
+        val at = index.coerceIn(0, ids.size)
+        insertItem(PlaylistItemEntity(playlistId, videoId, at))
+        ids.add(at, videoId)
+        ids.forEachIndexed { position, id -> setPosition(playlistId, id, position) }
+        touch(playlistId, now)
+        return true
     }
 
     /**

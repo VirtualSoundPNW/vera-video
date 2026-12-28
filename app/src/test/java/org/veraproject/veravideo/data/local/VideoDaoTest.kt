@@ -12,6 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.veraproject.veravideo.domain.SearchQuery
 import org.veraproject.veravideo.domain.SortOrder
+import org.veraproject.veravideo.testing.searchAll
 import java.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
@@ -42,6 +43,7 @@ class VideoDaoTest {
         durationSeconds: Int? = 300,
         tags: List<String> = emptyList(),
         status: String = VideoStatus.ACTIVE,
+        updatedAt: Instant = Instant.parse("2026-07-01T00:00:00Z"),
     ) = VideoEntity(
         videoId = id,
         title = title,
@@ -53,10 +55,10 @@ class VideoDaoTest {
         thumbnailUrl = null,
         tags = tags,
         status = status,
-        updatedAt = Instant.parse("2026-07-01T00:00:00Z"),
+        updatedAt = updatedAt,
     )
 
-    private suspend fun search(query: SearchQuery) = dao.search(query).first().map { it.videoId }
+    private suspend fun search(query: SearchQuery) = dao.searchAll(query).map { it.videoId }
 
     // ---- full-text search -------------------------------------------------
 
@@ -190,7 +192,7 @@ class VideoDaoTest {
         dao.upsertAll(listOf(video("a", title = "Chastity Belt")))
 
         listOf("\"", "-", "*", "^", "chastity \"belt", "NOT belt", "a OR b", "(", ":").forEach { input ->
-            dao.search(SearchQuery(text = input)).first()
+            dao.searchAll(SearchQuery(text = input))
         }
     }
 
@@ -363,6 +365,22 @@ class VideoDaoTest {
 
     // ---- other queries ----------------------------------------------------
 
+    // Older rows can keep a renamed channel's old title. Grouping by title too
+    // would list the channel twice, each entry with part of its count.
+    @Test
+    fun `a renamed channel is listed once, under its newest title`() = runTest {
+        dao.upsertAll(
+            listOf(
+                video("old", channelId = "UCvera", channelTitle = "Vera Project", publishedAt = Instant.parse("2025-01-01T00:00:00Z")),
+                video("new", channelId = "UCvera", channelTitle = "The Vera Project", publishedAt = Instant.parse("2026-01-01T00:00:00Z")),
+            ),
+        )
+
+        val channels = dao.observeChannels().first()
+
+        assertThat(channels).containsExactly(ChannelSummary("UCvera", "The Vera Project", 2))
+    }
+
     @Test
     fun `groups channels with counts and ignores removed videos`() = runTest {
         dao.upsertAll(
@@ -391,10 +409,10 @@ class VideoDaoTest {
     }
 
     @Test
-    fun `active ids exclude removed videos`() = runTest {
+    fun `the active count excludes removed videos`() = runTest {
         dao.upsertAll(listOf(video("live"), video("gone", status = VideoStatus.REMOVED)))
 
-        assertThat(dao.activeVideoIds()).containsExactly("live")
+        assertThat(dao.activeCount()).isEqualTo(1)
     }
 
     @Test
@@ -403,6 +421,72 @@ class VideoDaoTest {
 
         dao.updateStatus(listOf("a"), VideoStatus.REMOVED)
 
-        assertThat(dao.activeVideoIds()).containsExactly("b")
+        assertThat(search(SearchQuery())).containsExactly("b")
+    }
+
+    // ---- applying a catalog response ---------------------------------------
+
+    private suspend fun applyFull(vararg videos: VideoEntity) =
+        dao.applyCatalog(videos.toList(), videos.mapTo(HashSet()) { it.videoId }, isDelta = false)
+
+    // The backend only advances updatedAt on a real change. Rewriting a row
+    // that did not change costs a failed INSERT, an UPDATE and an FTS reindex,
+    // for every video, on every full sync. The title differs here only to
+    // make a skipped write observable.
+    @Test
+    fun `a full sync skips rows whose version has not changed`() = runTest {
+        dao.upsertAll(listOf(video("a", title = "Stored")))
+
+        applyFull(video("a", title = "Resent"))
+
+        assertThat(dao.observeVideo("a").first()!!.title).isEqualTo("Stored")
+    }
+
+    @Test
+    fun `a full sync writes rows with a newer version`() = runTest {
+        dao.upsertAll(listOf(video("a", title = "Old")))
+
+        applyFull(video("a", title = "New", updatedAt = Instant.parse("2026-07-02T00:00:00Z")))
+
+        assertThat(dao.observeVideo("a").first()!!.title).isEqualTo("New")
+        assertThat(search(SearchQuery(text = "new"))).containsExactly("a")
+    }
+
+    // A video retired locally (say, by an earlier full sync that missed it)
+    // and listed again unchanged must come back, though its version is equal.
+    @Test
+    fun `a full sync reactivates a retired row even at the same version`() = runTest {
+        dao.upsertAll(listOf(video("a", status = VideoStatus.REMOVED)))
+
+        applyFull(video("a"))
+
+        assertThat(dao.observeVideo("a").first()!!.status).isEqualTo(VideoStatus.ACTIVE)
+    }
+
+    @Test
+    fun `a full sync does not retire a video the response listed but could not parse`() = runTest {
+        dao.upsertAll(listOf(video("a"), video("unparsed")))
+
+        val retired = dao.applyCatalog(listOf(video("a")), listedIds = setOf("a", "unparsed"), isDelta = false)
+
+        assertThat(retired).isEqualTo(0)
+        assertThat(search(SearchQuery())).containsExactly("a", "unparsed")
+    }
+
+    @Test
+    fun `a delta counts only videos it newly removes`() = runTest {
+        dao.upsertAll(listOf(video("a"), video("gone", status = VideoStatus.REMOVED)))
+        val later = Instant.parse("2026-07-02T00:00:00Z")
+
+        val removed = dao.applyCatalog(
+            listOf(
+                video("a", status = VideoStatus.REMOVED, updatedAt = later),
+                video("gone", status = VideoStatus.REMOVED, updatedAt = later),
+            ),
+            listedIds = setOf("a", "gone"),
+            isDelta = true,
+        )
+
+        assertThat(removed).isEqualTo(1)
     }
 }

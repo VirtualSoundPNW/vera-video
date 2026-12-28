@@ -146,7 +146,7 @@ fun PlayerScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(text = video.title, style = MaterialTheme.typography.titleLarge)
                     Text(
-                        text = "${video.channelTitle} · ${formatDate(video.publishedAt)}",
+                        text = stringResource(R.string.video_byline, video.channelTitle, formatDate(video.publishedAt)),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
@@ -158,7 +158,7 @@ fun PlayerScreen(
                 PlaylistControls(
                     hasPrevious = state.hasPrevious,
                     hasNext = state.hasNext,
-                    position = "${state.currentIndex + 1} / ${state.queue.size}",
+                    position = stringResource(R.string.queue_position, state.currentIndex + 1, state.queue.size),
                     onPrevious = viewModel::previous,
                     onNext = viewModel::next,
                 )

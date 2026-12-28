@@ -17,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.veraproject.veravideo.domain.SearchQuery
+import org.veraproject.veravideo.testing.searchAll
 import java.io.File
 
 /**
@@ -58,17 +59,17 @@ class MigrationTest {
             .build()
         try {
             val videoDao = database.videoDao()
-            fun ids(text: String) = videoDao.search(SearchQuery(text = text))
+            suspend fun ids(text: String) = videoDao.searchAll(SearchQuery(text = text))
 
             // Existing rows were re-indexed, accent-insensitively, without the id.
-            assertThat(ids("ros").first().map { it.videoId }).containsExactly("dQw4w9WgXcQ")
-            assertThat(ids("matinee").first().map { it.videoId }).containsExactly("dQw4w9WgXcQ")
-            assertThat(ids("post").first().map { it.videoId }).containsExactly("dQw4w9WgXcQ")
-            assertThat(ids("dqw").first()).isEmpty()
+            assertThat(ids("ros").map { it.videoId }).containsExactly("dQw4w9WgXcQ")
+            assertThat(ids("matinee").map { it.videoId }).containsExactly("dQw4w9WgXcQ")
+            assertThat(ids("post").map { it.videoId }).containsExactly("dQw4w9WgXcQ")
+            assertThat(ids("dqw")).isEmpty()
 
             // The recreated triggers keep the index in step with new writes.
             videoDao.upsertAll(listOf(newVideo("new", "Chastity Belt")))
-            assertThat(ids("chastity").first().map { it.videoId }).containsExactly("new")
+            assertThat(ids("chastity").map { it.videoId }).containsExactly("new")
 
             // User data survived.
             val playlist = database.playlistDao().observePlaylistVideos(1).first()

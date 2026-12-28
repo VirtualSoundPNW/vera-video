@@ -50,7 +50,12 @@ data class BrowseUiState(
      * set until a refresh succeeds, so the status line can keep saying so.
      */
     val lastSyncFailed: Boolean = false,
+    /** A one-off confirmation for the snackbar after adding to a playlist; cleared once shown. */
+    val playlistNotice: PlaylistNotice? = null,
 )
+
+/** What happened when a video was added to the playlist named [playlistName]. */
+data class PlaylistNotice(val playlistName: String, val alreadyThere: Boolean)
 
 /** The sync half of [BrowseUiState], combined separately to stay within combine's arity. */
 private data class SyncStatus(
@@ -89,6 +94,18 @@ class BrowseViewModel @Inject constructor(
     private val isSyncing = MutableStateFlow(false)
     private val syncFailed = MutableStateFlow(false)
     private val lastSyncFailed = MutableStateFlow(false)
+    private val playlistNotice = MutableStateFlow<PlaylistNotice?>(null)
+
+    /**
+     * Syncs this screen has started and not yet seen finish. The spinner
+     * stays up until all of them have: a pull during the launch refresh
+     * waits on the repository's lock, and must not lose its spinner when the
+     * first one ends. Touched only on the main thread.
+     */
+    private var activeSyncs = 0
+
+    /** A pull-to-refresh is already running, so another pull adds nothing. */
+    private var userSyncRunning = false
 
     /**
      * Typing debounces; changing a filter or sort does not. Re-running the
@@ -125,7 +142,8 @@ class BrowseViewModel @Inject constructor(
         catalogRepository.observeChannels(),
         playlistRepository.observePlaylists(),
         combine(isSyncing, syncFailed, catalogRepository.lastSyncedAt, lastSyncFailed, ::SyncStatus),
-    ) { query, channels, playlists, sync ->
+        playlistNotice,
+    ) { query, channels, playlists, sync, notice ->
         BrowseUiState(
             query = query,
             channels = channels,
@@ -134,6 +152,7 @@ class BrowseViewModel @Inject constructor(
             syncFailed = sync.syncFailed,
             lastSyncedAt = sync.lastSyncedAt,
             lastSyncFailed = sync.lastSyncFailed,
+            playlistNotice = notice,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), BrowseUiState())
 
@@ -178,16 +197,26 @@ class BrowseViewModel @Inject constructor(
      * snackbar once the status line can say so: otherwise every launch without
      * a connection would announce it. The user's own refresh always gets one,
      * since they are waiting for an answer.
+     *
+     * Syncs run one at a time in the repository, so they finish in the order
+     * they started, and the last to finish reports the latest state.
      */
     private fun sync(userInitiated: Boolean, block: suspend () -> SyncResult) {
+        if (userInitiated) {
+            if (userSyncRunning) return
+            userSyncRunning = true
+        }
+        activeSyncs++
+        isSyncing.value = true
         viewModelScope.launch {
-            isSyncing.value = true
             try {
                 val failed = block() is SyncResult.Failed
                 lastSyncFailed.value = failed
                 syncFailed.value = failed && (userInitiated || catalogRepository.lastSyncedAt.first() == null)
             } finally {
-                isSyncing.value = false
+                if (userInitiated) userSyncRunning = false
+                activeSyncs--
+                isSyncing.value = activeSyncs > 0
             }
         }
     }
@@ -201,14 +230,23 @@ class BrowseViewModel @Inject constructor(
     }
 
     fun addToPlaylist(playlistId: Long, videoId: String) {
-        viewModelScope.launch { playlistRepository.addVideo(playlistId, videoId) }
+        viewModelScope.launch {
+            val added = playlistRepository.addVideo(playlistId, videoId)
+            val name = playlistRepository.getName(playlistId) ?: return@launch
+            playlistNotice.value = PlaylistNotice(name, alreadyThere = !added)
+        }
     }
 
     fun createPlaylistAndAdd(name: String, videoId: String) {
         viewModelScope.launch {
             val playlistId = playlistRepository.create(name)
             playlistRepository.addVideo(playlistId, videoId)
+            playlistNotice.value = PlaylistNotice(name.trim(), alreadyThere = false)
         }
+    }
+
+    fun dismissPlaylistNotice() {
+        playlistNotice.value = null
     }
 
     private fun updateQuery(transform: (SearchQuery) -> SearchQuery) {

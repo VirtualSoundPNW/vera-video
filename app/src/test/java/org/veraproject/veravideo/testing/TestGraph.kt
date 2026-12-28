@@ -1,12 +1,18 @@
 package org.veraproject.veravideo.testing
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.veraproject.veravideo.data.CatalogRepository
 import org.veraproject.veravideo.data.PlaylistRepository
 import org.veraproject.veravideo.data.SavedSearchRepository
@@ -36,6 +42,15 @@ class TestGraph {
     @Volatile
     var networkDown = false
 
+    /**
+     * When set, each catalog request waits for a permit from this channel, so
+     * a test can hold a sync in flight. [requests] gets one element as each
+     * request arrives.
+     */
+    @Volatile
+    var permits: Channel<Unit>? = null
+    val requests = Channel<Unit>(Channel.UNLIMITED)
+
     val database: VeraDatabase = Room.inMemoryDatabaseBuilder(
         ApplicationProvider.getApplicationContext(),
         VeraDatabase::class.java,
@@ -49,6 +64,8 @@ class TestGraph {
 
     private val api = object : CatalogApi {
         override suspend fun getCatalog(since: String?, ifNoneMatch: String?): Response<CatalogResponseDto> {
+            requests.send(Unit)
+            permits?.receive()
             if (networkDown) throw IOException("network down")
             return Response.error(
                 "".toResponseBody(),
@@ -62,7 +79,7 @@ class TestGraph {
         }
     }
 
-    val syncPrefs = SyncPrefs(PreferenceDataStoreFactory.create(scope = dataStoreScope) { dataStoreFile })
+    val syncPrefs = SyncPrefs(SyncPrefs.createDataStore(dataStoreScope) { dataStoreFile })
 
     val catalogRepository = CatalogRepository(api, database.videoDao(), syncPrefs)
     val playlistRepository = PlaylistRepository(database.playlistDao())
@@ -70,13 +87,31 @@ class TestGraph {
 
     suspend fun seedVideos(vararg videos: VideoEntity) = database.videoDao().upsertAll(videos.toList())
 
+    private val viewModels = mutableListOf<ViewModel>()
+
+    /** Registers [viewModel] so [close] can stop its coroutines; returns it. */
+    fun <T : ViewModel> track(viewModel: T): T = viewModel.also { viewModels += it }
+
+    /**
+     * Stops every tracked ViewModel's coroutines and waits for them first.
+     * Tests never clear their ViewModels, and one left running can resume on
+     * Dispatchers.Main from a DataStore thread while the test resets Main,
+     * which fails the next test's setUp ("used concurrently with setting it").
+     */
     fun close() {
+        runBlocking {
+            withTimeout(CLOSE_TIMEOUT_MS) {
+                viewModels.forEach { it.viewModelScope.coroutineContext.job.cancelAndJoin() }
+            }
+        }
         database.close()
         dataStoreScope.cancel()
         dataStoreFile.delete()
     }
 
     companion object {
+        private const val CLOSE_TIMEOUT_MS = 5_000L
+
         fun video(id: String, title: String = "Video $id", status: String = VideoStatus.ACTIVE) = VideoEntity(
             videoId = id,
             title = title,

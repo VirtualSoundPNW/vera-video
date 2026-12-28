@@ -1,16 +1,20 @@
 package org.veraproject.veravideo.data.prefs
 
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.File
 import java.io.IOException
 import java.time.Instant
 import javax.inject.Inject
@@ -40,8 +44,9 @@ class SyncPrefs @Inject constructor(
      * When the catalog was last confirmed current (a 304 counts), for showing
      * the user how fresh it is. Null before the first successful sync.
      *
-     * An unreadable file reads as "never synced" rather than crashing the
-     * screen that shows it; the next sync rewrites it.
+     * A file that cannot be read for a transient reason reads as "never
+     * synced" rather than crashing the screen that shows it. A corrupt one is
+     * replaced on first access; see [createDataStore].
      */
     val lastSyncedAt: Flow<Instant?> = dataStore.data
         .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
@@ -82,10 +87,24 @@ class SyncPrefs @Inject constructor(
         }
     }
 
-    internal companion object {
-        val KEY_CURSOR = stringPreferencesKey("catalog_cursor")
-        val KEY_ETAG = stringPreferencesKey("catalog_etag")
-        val KEY_LAST_SYNCED_AT = longPreferencesKey("catalog_last_synced_at")
-        val KEY_LAST_FULL_SYNC_AT = longPreferencesKey("catalog_last_full_sync_at")
+    companion object {
+        /**
+         * The DataStore behind [SyncPrefs]. A corrupt file is replaced with
+         * empty preferences: without a handler, every read and every edit
+         * throws, so every sync fails and nothing ever rewrites the file.
+         * Empty bookkeeping only means the next sync fetches the full
+         * catalog, which is always safe.
+         */
+        fun createDataStore(scope: CoroutineScope, produceFile: () -> File): DataStore<Preferences> =
+            PreferenceDataStoreFactory.create(
+                corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+                scope = scope,
+                produceFile = produceFile,
+            )
+
+        internal val KEY_CURSOR = stringPreferencesKey("catalog_cursor")
+        internal val KEY_ETAG = stringPreferencesKey("catalog_etag")
+        internal val KEY_LAST_SYNCED_AT = longPreferencesKey("catalog_last_synced_at")
+        internal val KEY_LAST_FULL_SYNC_AT = longPreferencesKey("catalog_last_full_sync_at")
     }
 }

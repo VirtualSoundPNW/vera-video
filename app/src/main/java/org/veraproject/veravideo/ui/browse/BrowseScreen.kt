@@ -139,6 +139,23 @@ fun BrowseScreen(
         }
     }
 
+    val notice = state.playlistNotice
+    val noticeMessage = notice?.let {
+        stringResource(
+            if (it.alreadyThere) R.string.already_in_playlist else R.string.added_to_playlist,
+            it.playlistName,
+        )
+    }
+    LaunchedEffect(notice) {
+        if (noticeMessage != null) {
+            // Cleared after showing, not before: clearing changes this
+            // effect's key, which would cancel the snackbar. A newer notice
+            // does the same on purpose, replacing this one.
+            snackbarHostState.showSnackbar(noticeMessage)
+            viewModel.dismissPlaylistNotice()
+        }
+    }
+
     // Read outside the click lambda so a locale change re-resolves it (LocalContext
     // reads inside lambdas aren't invalidated by configuration changes).
     val linkFailedMessage = stringResource(R.string.link_failed)

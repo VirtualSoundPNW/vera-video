@@ -2,6 +2,7 @@ package org.veraproject.veravideo.ui.playlists
 
 import android.content.Intent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,9 +22,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,6 +61,17 @@ fun PlaylistDetailScreen(
     // click lambda: LocalContext reads are not invalidated by configuration
     // changes, so a locale switch would leave a stale label behind.
     val sharePlaylistLabel = stringResource(R.string.share_playlist)
+
+    // Removing is one tap, right under "move down", so it can be undone.
+    val removed = state.removed
+    val removedMessage = removed?.let { stringResource(R.string.removed_from_playlist, it.title) }
+    val undoLabel = stringResource(R.string.undo)
+    LaunchedEffect(removed) {
+        if (removedMessage != null) {
+            val result = snackbarHostState.showSnackbar(removedMessage, actionLabel = undoLabel)
+            if (result == SnackbarResult.ActionPerformed) viewModel.undoRemove() else viewModel.dismissRemoved()
+        }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -133,7 +147,11 @@ fun PlaylistDetailScreen(
                 )
             }
 
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                // Room to scroll the last row clear of the "Play all" button.
+                contentPadding = PaddingValues(bottom = if (state.canPlay) FAB_CLEARANCE else 0.dp),
+            ) {
                 itemsIndexed(state.videos, key = { _, video -> video.videoId }) { index, video ->
                     VideoRow(
                         video = video,
@@ -179,3 +197,6 @@ private fun ReorderControls(
         }
     }
 }
+
+/** An extended FAB's height plus its margin from the screen edge. */
+private val FAB_CLEARANCE = 88.dp

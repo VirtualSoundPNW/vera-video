@@ -70,13 +70,16 @@ class PlayerViewModel @Inject constructor(
         val startId = savedStateHandle.get<String>(KEY_CURRENT_VIDEO) ?: videoId
         val startIndex = videos.indexOfFirst { it.videoId == startId }.takeIf { it >= 0 } ?: 0
 
+        // Persist before publishing: once the state is out, the user can move
+        // through the queue, and a write after that would record the start
+        // video over where they moved to.
+        savedStateHandle[KEY_CURRENT_VIDEO] = videos.getOrNull(startIndex)?.videoId
         _uiState.value = PlayerUiState(
             queue = videos,
             currentIndex = startIndex,
             isPlaylist = playlistId != Routes.NO_PLAYLIST && videos.size > 1,
             isLoading = false,
         )
-        rememberCurrent()
     }
 
     fun next() = moveTo { if (it.hasNext) it.currentIndex + 1 else null }
