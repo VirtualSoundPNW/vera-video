@@ -177,8 +177,11 @@ configurations.all {
     resolutionStrategy.force(
         "io.netty:netty-codec-http:4.2.21.Final",
         "io.netty:netty-codec:4.2.21.Final",
-        // See the `guava` entry in libs.versions.toml.
+        // See the `guava` and `bouncycastle` entries in libs.versions.toml.
         libs.guava.get().toString(),
+        libs.bouncycastle.bcprov.get().toString(),
+        libs.bouncycastle.bcpkix.get().toString(),
+        libs.bouncycastle.bcutil.get().toString(),
     )
 }
 
